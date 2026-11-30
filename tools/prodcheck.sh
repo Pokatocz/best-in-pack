@@ -7,7 +7,8 @@
 # for Forge 1.20 - 1.20.4. Release JARs carry no self-test, so by default this is a load test; for the full in-game
 # self-test in a production install build with `gradle build -PwithSelfTest` and set SELFTEST=true.
 # FABRIC_LOADER=0.14.9 starts Fabric with that loader instead of the newest one, FABRIC_API=<Modrinth version number>
-# with that Fabric API, FORGE_BUILD=40.0.47 installs that Forge build instead of the one in tools/targets.py.
+# with that Fabric API, FORGE_BUILD=40.0.47 (NEOFORGE_BUILD=26.3.0.118) installs that Forge (NeoForge) build instead of
+# the one in tools/targets.py.
 # Prints one line: "prodcheck <loader> <mc>: OK ..." or "... FAILED ..."; the game folder (PRODDIR, default
 # /tmp/prodcheck) keeps run.log and title.png and is otherwise deleted unless KEEP=1.
 L="$1"; MC="$2"; JAR=$(realpath "$3"); EXTRA="$4"
@@ -60,7 +61,7 @@ if L == "forge":
 elif L == "neoforge" and MC == "1.20.1":   # NeoForge 1.20.1 is the Forge 47 fork and runs the Forge JAR
     print("https://maven.neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar")
 elif L == "neoforge":
-    n = NEOFORGE[MC]
+    n = os.environ.get("NEOFORGE_BUILD") or NEOFORGE[MC]   # a newer NeoForge build on request (a mod to test with may need it)
     print("https://maven.neoforged.net/releases/net/neoforged/neoforge/%s/neoforge-%s-installer.jar" % (n, n))
 else:
     loaders = json.loads(get("https://meta.fabricmc.net/v2/versions/loader/" + MC))
@@ -111,7 +112,7 @@ if [ "$SELFTEST" = "true" ]; then
   REFUSED=
   while kill -0 $PID 2>/dev/null; do
     sleep 5
-    cat "$W/run.log" "$W/logs/latest.log" 2>/dev/null | grep -qE "Missing or unsupported mandatory dependencies|Incompatible mods found|Mod loading has failed|LoadingFailedException" && { REFUSED=1; sleep 5; break; }
+    cat "$W/run.log" "$W/logs/latest.log" 2>/dev/null | grep -qE "Missing or unsupported mandatory dependencies|Incompatible mods found|Mod [Ll]oading has failed|LoadingFailedException" && { REFUSED=1; sleep 5; break; }
   done
   grep -E "SMOKE" "$W/run.log" | grep -v "SMOKE: waiting" | sed -E 's/^\[[0-9:]+\] \[[^]]*\] (\[[^]]*\]: |\([^)]*\) )//' | cut -c1-300
   pkill -KILL -f "gameDir $W" 2>/dev/null; kill $PID 2>/dev/null; wait $PID 2>/dev/null

@@ -60,7 +60,10 @@ public final class SmokeTest {
                 case 1 -> joined(client);
                 case 2 -> tabs(client);
                 case 3 -> inventory(client);
-                case 4 -> finish(client);
+                case 4 -> {
+                    if (piecesDone) finish(client);
+                    else pieces(client);
+                }
                 case 5 -> survival(client);
                 case 6 -> emiSearch(client);
                 case 7 -> emiPanel(client);
@@ -1014,6 +1017,208 @@ public final class SmokeTest {
         //$$     ticks = 0;
         //$$ }
         //#endif
+    }
+
+    // ------------------------------------------------------------------ pieces: gear ranked by its own numbers
+
+    private static boolean piecesDone, silentGear;
+    private static int pieceTick, pieceTries, piecesHeld;
+    private static BestInPackScreen pieceScreen;
+    private static ItemStack boosted, gearPiece;
+
+    private static void serverCommand(net.minecraft.server.MinecraftServer server, String command) {
+        try {
+            //#if MC >= 1.19
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), command);
+            //#else
+            //$$ server.getCommands().performCommand(server.createCommandSourceStack().withSuppressedOutput(), command);
+            //#endif
+        } catch (Throwable t) {
+            log("command failed: " + command + " - " + t);
+        }
+    }
+
+    /** The row of a piece in the weapon table, or else in the armor table. */
+    private static com.bestinpack.index.Row rowOf(ItemStack s) {
+        com.bestinpack.index.Row w = ItemIndex.pieceRow(Category.WEAPONS, s);
+        return w != null ? w : ItemIndex.pieceRow(Category.ARMOR, s);
+    }
+
+    /** The rows the creative inventory's variants gave (Silent Gear's sample pieces). */
+    private static List<com.bestinpack.index.Row> variantRows(Minecraft client) {
+        List<com.bestinpack.index.Row> out = new ArrayList<>();
+        for (Category c : new Category[]{Category.WEAPONS, Category.ARMOR}) {
+            com.bestinpack.index.Table t = ItemIndex.get(c, client.level, client.player);
+            if (t != null) for (com.bestinpack.index.Row r : t.rows) if (r.variant) out.add(r);
+        }
+        return out;
+    }
+
+    /**
+     * Gives the pieces to test with: an ordinary diamond sword, one with a bonus of its own (the way to write it
+     * changed with the game versions - the ones this version does not know simply fail), and, with Silent Gear,
+     * random gear by its own command, as its versions name it.
+     */
+    private static void givePieces(Minecraft client, List<com.bestinpack.index.Row> variants) {
+        var server = client.getSingleplayerServer();
+        if (server == null) return;
+        java.util.Set<String> ids = new java.util.LinkedHashSet<>();
+        if (silentGear) {
+            ids.add("silentgear:sword");
+            ids.add("silentgear:chestplate");
+            ids.add("silentgear:pickaxe");
+        }
+        int tier = 2 + pieceTries;
+        boolean first = pieceTries == 0;
+        server.execute(() -> {
+            if (first) {
+                serverCommand(server, "give @a minecraft:diamond_sword");
+                serverCommand(server, "give @a minecraft:diamond_sword{AttributeModifiers:[{AttributeName:\"minecraft:generic.attack_damage\",Name:\"bip\",Amount:20.0d,Operation:0,UUID:[I;11,22,33,44],Slot:\"mainhand\"}]}");
+                serverCommand(server, "give @a minecraft:diamond_sword[attribute_modifiers=[{type:\"minecraft:generic.attack_damage\",name:\"bip\",amount:20.0d,operation:\"add_value\",uuid:[I;11,22,33,44],slot:\"mainhand\"}]]");
+                serverCommand(server, "give @a minecraft:diamond_sword[attribute_modifiers=[{type:\"minecraft:generic.attack_damage\",id:\"bip:test\",amount:20.0d,operation:\"add_value\",slot:\"mainhand\"}]]");
+                serverCommand(server, "give @a minecraft:diamond_sword[attribute_modifiers=[{type:\"minecraft:attack_damage\",id:\"bip:test\",amount:20.0d,operation:\"add_value\",slot:\"mainhand\"}]]");
+            }
+            for (String id : ids) {
+                serverCommand(server, "sgear random @a " + id + " " + tier);
+                serverCommand(server, "sgear_random_gear @a " + id + " " + tier);
+            }
+        });
+    }
+
+    private static int rankIn(ItemStack s, String group) {
+        for (ItemIndex.RankEntry e : ItemIndex.ranksFor(s)) if (e.groupKey().equals(group)) return e.rank();
+        return -1;
+    }
+
+    /**
+     * Armor, weapons and tools are ranked by the numbers of the piece: an ordinary sword is its ranked row whatever
+     * its wear, a sword with a bonus of its own (and Silent Gear's gear built from parts) gets the place it would
+     * take and a row of its own, and the screen lists it - under the open key and under "Have".
+     */
+    private static void pieces(Minecraft client) {
+        pieceTick++;
+        if (client.level == null || client.player == null) {
+            piecesDone = true;
+            ticks = 0;
+            return;
+        }
+        if (pieceTick == 1) {
+            Screens.set(null);
+            silentGear = false;
+            for (net.minecraft.world.item.Item it : net.minecraft.core.registries.BuiltInRegistries.ITEM) {
+                if (net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(it).getNamespace().equals("silentgear")) { silentGear = true; break; }
+            }
+            List<com.bestinpack.index.Row> rows = variantRows(client);
+            log("pieces: Silent Gear " + (silentGear ? "installed" : "not installed") + ", " + rows.size() + " rows from creative-inventory variants of "
+                    + ItemIndex.pieceRankedItems().size() + " items (" + com.bestinpack.index.CreativeItems.summary + ")");
+            if (!rows.isEmpty()) {
+                com.bestinpack.index.Row ranked = null, other = null;
+                for (com.bestinpack.index.Row r : rows) if (!ItemIndex.ranksFor(r.stack).isEmpty()) { ranked = r; break; }
+                check(ranked != null, "a ranked piece shows its place in the tooltip"
+                        + (ranked == null ? "" : ": " + ranked.name + " " + ItemIndex.ranksFor(ranked.stack)));
+                if (ranked != null) {
+                    check(rowOf(ranked.stack.copy()) == ranked, "a copy of a ranked piece is that ranked piece");
+                    for (com.bestinpack.index.Row r : rows) {
+                        if (r.item == ranked.item && r != ranked && !java.util.Arrays.equals(r.values, ranked.values)) { other = r; break; }
+                    }
+                    if (other != null) check(rowOf(other.stack) == other && other != ranked,
+                            "two pieces of one item with different stats are told apart (" + ranked.name + " / " + other.name + ")");
+                    else log("no second piece of " + ranked.id + " with other stats");
+                }
+            }
+            givePieces(client, rows);
+        }
+        if (pieceTick == 60) {
+            ItemStack plain = null;
+            ItemStack bonus = null, gear = null;
+            int held = 0, gearHeld = 0, gearOwn = 0;
+            var inv = client.player.getInventory();
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                ItemStack s = inv.getItem(i);
+                if (s.isEmpty()) continue;
+                com.bestinpack.index.Row r = rowOf(s);
+                if (r == null) continue;
+                held++;
+                String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
+                if (id.equals("minecraft:diamond_sword")) {
+                    if (r.own) bonus = s;
+                    else plain = s;
+                } else if (id.startsWith("silentgear:")) {
+                    gearHeld++;
+                    if (r.own) {
+                        gearOwn++;
+                        if (gear == null && !ItemIndex.ranksFor(s).isEmpty()) gear = s;
+                    }
+                }
+            }
+            piecesHeld = held;
+            log("pieces held: " + held + " (Silent Gear " + gearHeld + ", of them with numbers of their own " + gearOwn + ")");
+            if (silentGear && gear == null && pieceTries < 3) {
+                pieceTries++;
+                givePieces(client, variantRows(client));
+                pieceTick = 20;
+                return;
+            }
+            check(plain != null, "an ordinary diamond sword is its ranked row");
+            if (plain != null) {
+                ItemStack worn = plain.copy();
+                worn.setDamageValue(7);
+                check(rowOf(worn) == rowOf(plain) && ItemIndex.ranksFor(worn).equals(ItemIndex.ranksFor(plain)),
+                        "wear does not change what a piece is ranked as " + ItemIndex.ranksFor(plain));
+            }
+            check(bonus != null, "a diamond sword with a bonus of its own has a row of its own");
+            if (bonus != null && plain != null) {
+                int mine = rankIn(bonus, "weapons"), usual = rankIn(plain, "weapons");
+                check(mine >= 1 && usual >= 1 && mine < usual, "the sword with +20 damage ranks above the ordinary one (#" + mine + " against #" + usual
+                        + "): " + ItemIndex.describePiece(bonus));
+            }
+            if (silentGear) {
+                check(gear != null, "one of " + gearHeld + " random Silent Gear pieces has numbers of its own and a place"
+                        + (gear == null ? "" : ": " + gear.getHoverName().getString() + " " + ItemIndex.ranksFor(gear)));
+                if (gear != null) {
+                    boolean sane = true;
+                    for (ItemIndex.RankEntry e : ItemIndex.ranksFor(gear)) if (e.rank() < 1 || e.rank() > e.total()) sane = false;
+                    check(sane, "the place of the Silent Gear piece is inside its ranking");
+                }
+            }
+            boosted = bonus == null ? null : bonus.copy();
+            gearPiece = gear == null ? null : gear.copy();
+            if (boosted == null && gearPiece == null) {
+                piecesDone = true;
+                ticks = 0;
+                return;
+            }
+            pieceScreen = BestInPackScreen.openAt(null, boosted != null ? boosted : gearPiece);
+            Screens.set(pieceScreen);
+        }
+        if (pieceTick == 80 && pieceScreen != null) {
+            ItemStack shown = boosted != null ? boosted : gearPiece;
+            screenLists(shown, boosted != null ? "the sword with a bonus" : "the Silent Gear piece");
+            if (boosted != null && gearPiece != null) {
+                pieceScreen = BestInPackScreen.openAt(null, gearPiece);
+                Screens.set(pieceScreen);
+            } else {
+                pieceTick = 100;
+            }
+        }
+        if (pieceTick == 100 && boosted != null && gearPiece != null && pieceScreen != null) {
+            screenLists(gearPiece, "the Silent Gear piece");
+        }
+        if (pieceTick >= 110) {
+            Screens.set(null);
+            piecesDone = true;
+            ticks = 0;
+        }
+    }
+
+    private static void screenLists(ItemStack piece, String what) {
+        int at = pieceScreen.pieceRowForTest(piece);
+        check(at >= 0, "the open key over " + what + " lists it where it would rank (row " + (at + 1) + " of "
+                + pieceScreen.visibleRowCountForTest() + ")");
+        pieceScreen.setHaveForTest(true);
+        int rows = pieceScreen.visibleRowCountForTest();
+        check(pieceScreen.pieceRowForTest(piece) >= 0 && rows >= 1 && rows <= piecesHeld + 1,
+                "\"Have\" lists " + what + " as a row (" + rows + " rows for " + piecesHeld + " pieces held)");
     }
 
     private static void finish(Minecraft client) {

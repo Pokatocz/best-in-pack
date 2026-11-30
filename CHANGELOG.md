@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.7 – your own gear
+- Armor, weapons and tools are ranked by the stats of the piece itself. Gear with stats of its own (Silent Gear,
+  bonuses from item rarity mods) shows its own rank in the Shift tooltip and its own row under **Have**, and B
+  jumps to it. Wear, names and enchantments do not change the rank.
+- Silent Gear's sample pieces in the creative inventory are ranked one by one (Forge 1.18.2 and 1.19.2,
+  NeoForge 1.21.1 – 26.3).
+- Fixed: some mod fuels could be missing right after joining a world.
+- Tested on every loader and game version (85 combinations).
+
 ## 0.9.6 – creative search fix
 - Fixed: with Best in Pack installed, the search in the creative inventory found nothing (Minecraft 1.21 and newer,
   all loaders; [#3](https://github.com/Pokatocz/best-in-pack/issues/3)). Best in Pack builds the creative tabs to

@@ -22,6 +22,40 @@ public final class CreativeItems {
 
     /** Fewer items than this means the tabs did not build properly – then nothing is filtered. */
     private static final int MIN_PLAUSIBLE = 100;
+    /** An item with more creative stacks than this is not gear (enchanted books, potions, filled tanks…). */
+    private static final int MAX_VARIANTS = 64;
+    private static java.util.Map<Item, java.util.List<ItemStack>> variants = java.util.Map.of();
+    private static Set<Item> plainShown = Set.of();
+    /** What the last reading of the tabs found, for the log and the self-test. */
+    public static String summary = "";
+
+    private static void summarize(java.util.Map<Item, java.util.List<ItemStack>> found, Set<Item> tooMany) {
+        StringBuilder sb = new StringBuilder().append(found.size()).append(" items with variants");
+        if (!tooMany.isEmpty()) {
+            sb.append("; ").append(tooMany.size()).append(" with more than ").append(MAX_VARIANTS).append(" (not ranked piece by piece):");
+            int n = 0;
+            for (Item item : tooMany) {
+                if (n++ == 6) { sb.append(" ..."); break; }
+                sb.append(' ').append(item);
+            }
+        }
+        summary = sb.toString();
+        BestInPack.LOGGER.debug("Creative inventory: {}", summary);
+    }
+
+    /**
+     * The stacks of an item that the creative inventory shows and that differ from the item's default stack – gear
+     * that only has stats once it is built from parts (Silent Gear lists every tool in sixteen sample materials).
+     * Filled by {@link #collect}; empty for ordinary items, and where this is not supported.
+     */
+    public static java.util.Map<Item, java.util.List<ItemStack>> variants() {
+        return variants;
+    }
+
+    /** True when the creative inventory (also) shows the item's default stack itself. */
+    public static boolean showsPlain(Item item) {
+        return plainShown.contains(item);
+    }
     //#if MC < 1.19.3
     //$$ private static Set<Item> legacyItems;
     //#endif
@@ -36,6 +70,10 @@ public final class CreativeItems {
 
     /** The creative-inventory items of this world, or null when they cannot be read (then nothing is filtered). */
     public static Set<Item> collect(Level world) {
+        //#if MC >= 1.19.3
+        variants = java.util.Map.of();
+        plainShown = Set.of();
+        //#endif
         if (world == null) return null;
         try {
             //#if MC >= 1.19.3
@@ -65,8 +103,12 @@ public final class CreativeItems {
             //$$ // Up to 1.19.2 the tabs are filled by asking every item, and they are the same in every world: read
             //$$ // them once. The search tab lists what the items put into any tab; the other tabs add what mods place
             //$$ // there themselves. A tab that throws is skipped. (No operator items: they are in no tab here.)
-            //$$ if (legacyItems != null) return legacyItems;
+            //$$ if (legacyItems != null) return legacyItems;   // and the variants found with them stay
             //$$ Set<Item> items = Collections.newSetFromMap(new IdentityHashMap<>());
+            //$$ java.util.Map<Item, java.util.List<ItemStack>> found = new IdentityHashMap<>();
+            //$$ java.util.Map<Item, ItemStack> defaults = new IdentityHashMap<>();
+            //$$ Set<Item> plain = Collections.newSetFromMap(new IdentityHashMap<>());
+            //$$ Set<Item> tooMany = Collections.newSetFromMap(new IdentityHashMap<>());
             //$$ for (CreativeModeTab tab : CreativeModeTab.TABS) {
             //$$     if (tab == null || tab == CreativeModeTab.TAB_HOTBAR || tab == CreativeModeTab.TAB_INVENTORY) continue;
             //$$     net.minecraft.core.NonNullList<ItemStack> list = net.minecraft.core.NonNullList.create();
@@ -76,31 +118,92 @@ public final class CreativeItems {
             //$$         BestInPack.LOGGER.debug("Could not read the creative tab {}", tab.getRecipeFolderName(), t);
             //$$         continue;
             //$$     }
-            //$$     for (ItemStack s : list) items.add(s.getItem());
+            //$$     for (ItemStack s : list) {
+            //$$         items.add(s.getItem());
+            //$$         noteVariant(s, found, defaults, plain, tooMany);
+            //$$     }
             //$$ }
+            //$$ for (Item item : tooMany) found.remove(item);
+            //$$ variants = found;
+            //$$ plainShown = plain;
+            //$$ summarize(found, tooMany);
             //$$ if (items.size() >= MIN_PLAUSIBLE) legacyItems = items;
             //#endif
             if (items.size() < MIN_PLAUSIBLE) {
                 BestInPack.LOGGER.warn("Only {} items found in the creative tabs – ranking every item instead", items.size());
+                variants = java.util.Map.of();
+                plainShown = Set.of();
                 return null;
             }
             return items;
         } catch (Throwable t) {
             // A broken creative tab of some mod must not hide everything: rank all items as before.
             BestInPack.LOGGER.warn("Could not read the creative tabs – ranking every item instead", t);
+            variants = java.util.Map.of();
+            plainShown = Set.of();
             return null;
         }
     }
 
     //#if MC >= 1.19.3
     private static void readTabs(Set<Item> items) {
+        java.util.Map<Item, java.util.List<ItemStack>> found = new IdentityHashMap<>();
+        java.util.Map<Item, ItemStack> defaults = new IdentityHashMap<>();
+        Set<Item> plain = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<Item> tooMany = Collections.newSetFromMap(new IdentityHashMap<>());
         for (CreativeModeTab tab : CreativeModeTabs.allTabs()) {
             if (tab.getType() != CreativeModeTab.Type.CATEGORY) continue;
             for (ItemStack s : tab.getDisplayItems()) items.add(s.getItem());
             for (ItemStack s : tab.getSearchTabDisplayItems()) items.add(s.getItem());
+            for (ItemStack s : tab.getDisplayItems()) noteVariant(s, found, defaults, plain, tooMany);
+            for (ItemStack s : tab.getSearchTabDisplayItems()) noteVariant(s, found, defaults, plain, tooMany);
         }
+        for (Item item : tooMany) found.remove(item);
+        variants = found;
+        plainShown = plain;
+        summarize(found, tooMany);
     }
     //#endif
+
+    /** True when two stacks are one item with the same data. */
+    private static boolean sameStack(ItemStack a, ItemStack b) {
+        //#if MC >= 1.20.5
+        return ItemStack.isSameItemSameComponents(a, b);
+        //#else
+        //$$ return ItemStack.isSameItemSameTags(a, b);
+        //#endif
+    }
+
+    /** Files a creative-inventory stack under "the default stack" or under "a variant" of its item. */
+    private static void noteVariant(ItemStack s, java.util.Map<Item, java.util.List<ItemStack>> found,
+                                    java.util.Map<Item, ItemStack> defaults, Set<Item> plain, Set<Item> tooMany) {
+        if (s == null || s.isEmpty()) return;
+        Item item = s.getItem();
+        if (tooMany.contains(item)) return;
+        try {
+            ItemStack def = defaults.get(item);
+            if (def == null) {
+                def = item.getDefaultInstance();
+                defaults.put(item, def == null ? ItemStack.EMPTY : def);
+            }
+            if (def == null || def.isEmpty() || sameStack(s, def)) {
+                plain.add(item);
+                return;
+            }
+            java.util.List<ItemStack> list = found.computeIfAbsent(item, k -> new java.util.ArrayList<>(4));
+            for (ItemStack o : list) if (sameStack(o, s)) return;
+            if (list.size() >= MAX_VARIANTS) {
+                tooMany.add(item);
+                return;
+            }
+            ItemStack one = s.copy();
+            one.setCount(1);
+            list.add(one);
+        } catch (Throwable t) {
+            // An item that cannot be compared is simply ranked as before.
+            tooMany.add(item);
+        }
+    }
 
     //#if MC >= 1.21
     /**

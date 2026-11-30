@@ -7,7 +7,7 @@
 # are SRG-named there) and how the remapped release JARs are tested as a whole.
 # Afterwards build/libs holds the release JAR again (copied back from dist/ when it is there, else rebuilt).
 # REUSE_SELF=1 reuses the self-test JAR of an earlier run while the sources are unchanged; PRODCACHE (see
-# prodcheck.sh) keeps the installed game between runs.
+# prodcheck.sh) keeps the installed game between runs. EXTRA_MODS adds Modrinth projects (gear mods to test with).
 L="$1"; E="$2"; MC="$3"; VIEWER="${4:-jei}"
 cd "$(dirname "$0")/.."
 VERSION=$(cat VERSION)
@@ -39,6 +39,13 @@ if [ "$VIEWER" != none ]; then
   M=$(realpath $OUT/mods-$L-$MC-$VIEWER)
   if [ "$VIEWER" = jei ]; then python3 tools/testmods.py $L $MC $M > $M.txt 2>&1; else python3 tools/testmods.py $L $MC $M $VIEWER > $M.txt 2>&1; fi
   ls $M/*.jar >/dev/null 2>&1 && EXTRA=$M || { echo "prodself $L $MC $VIEWER: no $VIEWER for $L $MC ($(head -1 $M.txt))"; exit 1; }
+fi
+# EXTRA_MODS="silent-gear silent-lib": more mods from Modrinth next to the viewer (newest file for this loader and version)
+if [ -n "$EXTRA_MODS" ]; then
+  M=$(realpath $OUT/mods-$L-$MC-$VIEWER); EXTRA=$M
+  [ "$VIEWER" = none ] && rm -f $M/*.jar
+  python3 tools/modrinth.py $L $MC $M $EXTRA_MODS >> $M.txt 2>&1
+  grep -q "^no " $M.txt && { echo "prodself $L $MC $VIEWER: $(grep '^no ' $M.txt | head -1)"; exit 1; }
 fi
 SELFTEST=true tools/prodcheck.sh $L $MC "$SELF" $EXTRA > $OUT/$L-$MC-$VIEWER.out 2>&1 < /dev/null
 PASS=$(grep -c "PASS" $OUT/$L-$MC-$VIEWER.out); FAIL=$(grep -c "FAIL " $OUT/$L-$MC-$VIEWER.out)

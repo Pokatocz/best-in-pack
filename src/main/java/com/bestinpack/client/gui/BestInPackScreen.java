@@ -103,6 +103,11 @@ public class BestInPackScreen extends Screen {
     private boolean details = lastDetails != null ? lastDetails : config.detailsByDefault;
     private String facet = null; // null = all
     private Set<Item> haveItems = Set.of();
+    /**
+     * In the armor and weapon tabs: the rows of the pieces the player carries – the ranked row with the numbers of
+     * the piece, or a row of its own ({@link Row#own}) for a piece no ranked row matches.
+     */
+    private Set<Row> haveRows = Set.of();
     private String search = "";
     private double scroll = 0;
     private double hScroll = 0;
@@ -117,6 +122,14 @@ public class BestInPackScreen extends Screen {
     private Item jumpItem;
     private Item highlightItem;
     private long highlightUntil;
+    /** The stack that was under the pointer – tells the pieces of gear that is ranked piece by piece apart. */
+    private ItemStack jumpPiece;
+    private Row highlightRow;
+    /**
+     * A player's own piece of gear the open key was pressed over – built from other parts than the ranked samples,
+     * so it has no row of its own. It is listed as a guest while this screen is open, where it would rank.
+     */
+    private ItemStack guestPiece;
 
     // Scrollbar dragging
     private boolean draggingV, draggingH;
@@ -147,22 +160,27 @@ public class BestInPackScreen extends Screen {
      * A screen that opens on the given item: its tab, its chip, natural sort, no search – scrolled to the row and
      * with the row outlined. Falls back to the normal screen when the item is not ranked anywhere.
      */
-    public static BestInPackScreen openAt(Screen parent, Item item) {
+    public static BestInPackScreen openAt(Screen parent, ItemStack hovered) {
+        Item item = hovered.getItem();
         BestInPackScreen s = new BestInPackScreen(parent);
         Minecraft client = Minecraft.getInstance();
         // Food, armor and tools before fuel – a wooden sword is more interesting as a sword than as firewood.
         for (Category cat : Category.values()) {
             Table t = ItemIndex.get(cat, client.level, client.player);
             if (t == null || (cat == Category.FUEL && !ItemIndex.hasFuelData())) continue;
-            for (Row r : t.rows) {
-                if (r.item != item) continue;
-                s.category = cat;
-                lastCategory = cat;
-                lastFacet.put(cat, r.facet != null && t.facets().contains(r.facet) ? r.facet : null);
-                lastSort.remove(cat);
-                s.jumpItem = item;
-                return s;
-            }
+            // Armor, weapons and tools: the row of this very piece. A piece with numbers no ranked row has (the
+            // player's own) joins the list as a guest, where it would rank. Food and fuel go by item.
+            Row target = ItemIndex.pieceRow(cat, hovered);
+            if (target != null && target.own) s.guestPiece = hovered.copy();
+            if (target == null) for (Row r : t.rows) if (r.item == item) { target = r; break; }
+            if (target == null) continue;
+            s.category = cat;
+            lastCategory = cat;
+            lastFacet.put(cat, target.facet != null && t.facets().contains(target.facet) ? target.facet : null);
+            lastSort.remove(cat);
+            s.jumpItem = item;
+            s.jumpPiece = hovered.copy();
+            return s;
         }
         return s;
     }
@@ -245,14 +263,17 @@ public class BestInPackScreen extends Screen {
 
         loadTable();
         if (jumpItem != null) {
-            jumpTo(jumpItem);
+            // The row of the piece under the pointer; a piece that is not ranked itself shows its item's first row.
+            if (!jumpTo(jumpItem, jumpPiece) && jumpPiece != null) jumpTo(jumpItem, null);
             jumpItem = null;
+            jumpPiece = null;
         }
     }
 
     /** Scrolls the row that holds the item into the middle of the list and outlines it for a while. */
-    private void jumpTo(Item item) {
-        if (table == null) return;
+    /** Scrolls to the row of the item (and piece, when one is given) and outlines it; false when it is not listed. */
+    private boolean jumpTo(Item item, ItemStack piece) {
+        if (table == null) return false;
         search = "";
         searchField.setValue("");
         haveOnly = false;
@@ -260,18 +281,21 @@ public class BestInPackScreen extends Screen {
         sortCol = table.sortFor(facet);
         sortDesc = table.columns.get(sortCol).descDefault();
         applyFilter();
+        Row target = piece == null ? null : ItemIndex.pieceRow(category, piece);
+        if (piece != null && target == null && (category == Category.ARMOR || category == Category.WEAPONS)) return false;
         for (int i = 0; i < visible.size(); i++) {
             Group g = visible.get(i);
-            boolean here = g.head.item == item;
-            if (!here) for (Row o : g.others) if (o.item == item) { here = true; break; }
-            if (!here) continue;
+            if (!holds(g, item, target)) continue;
             scroll = (i - visibleRows() / 2) * (double) rowH;
             clampScroll();
             highlightItem = item;
+            highlightRow = target;
             highlightUntil = System.currentTimeMillis() + 8000;
-            setStatus(Component.translatable("bestinpack.status.jumped", g.head.stack.getHoverName()));
-            return;
+            Row shown = target != null ? target : g.head;
+            setStatus(Component.translatable("bestinpack.status.jumped", shown.stack.getHoverName()));
+            return true;
         }
+        return false;
     }
 
     /** Four short lines – a taller tooltip does not fit on small windows. */
@@ -412,19 +436,58 @@ public class BestInPackScreen extends Screen {
 
     private void collectHave(Minecraft client) {
         Set<Item> set = new HashSet<>();
+        List<ItemStack> stacks = new ArrayList<>();
         Player player = client.player;
         if (player != null) {
             Inventory inv = player.getInventory();
             for (int i = 0; i < inv.getContainerSize(); i++) {
                 ItemStack s = inv.getItem(i);
-                if (!s.isEmpty()) set.add(s.getItem());
+                if (!s.isEmpty()) { set.add(s.getItem()); stacks.add(s); }
             }
             for (EquipmentSlot slot : EquipmentSlot.values()) {
                 ItemStack s = player.getItemBySlot(slot);
-                if (!s.isEmpty()) set.add(s.getItem());
+                if (!s.isEmpty()) { set.add(s.getItem()); stacks.add(s); }
             }
         }
         haveItems = set;
+        Set<Row> rows = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        if (category == Category.ARMOR || category == Category.WEAPONS) {
+            for (ItemStack s : stacks) {
+                Row r = ItemIndex.pieceRow(category, s);
+                if (r != null) rows.add(r);
+            }
+        }
+        haveRows = rows;
+    }
+
+    /** True when the player carries this row's item – armor, weapons and tools: a piece with the numbers of the row. */
+    private boolean have(Row r) {
+        if (category == Category.ARMOR || category == Category.WEAPONS) return haveRows.contains(r);
+        return haveItems.contains(r.item);
+    }
+
+    /**
+     * Rows of pieces that are not part of the table because no ranked row has their numbers (gear built from parts,
+     * a sword with a bonus of its own): those the player carries while "Have" is on, and the piece the open key was
+     * pressed over. The ranking itself stays what the index ranked.
+     */
+    private List<Row> ownRows() {
+        if (table == null || (category != Category.ARMOR && category != Category.WEAPONS)) return List.of();
+        if (guestPiece == null && !haveOnly) return List.of();
+        List<Row> out = new ArrayList<>();
+        if (guestPiece != null) {
+            Row guest = ItemIndex.pieceRow(category, guestPiece);
+            if (guest != null && guest.own) out.add(guest);
+        }
+        if (haveOnly) {
+            for (Row r : haveRows) {
+                if (!r.own || out.contains(r)) continue;
+                boolean twin = false;   // two pieces with the same numbers and name are one row
+                for (Row o : out) if (o.item == r.item && o.name.equals(r.name) && o.sameStats(r)) { twin = true; break; }
+                if (!twin) out.add(r);
+            }
+        }
+        return out;
     }
 
     /** Key of the rank view the "#" column shows: the chip when one is selected, otherwise the whole tab. */
@@ -568,8 +631,15 @@ public class BestInPackScreen extends Screen {
         boolean masking = com.bestinpack.client.Discovery.active();
         boolean searching = !terms.isEmpty() || !mods.isEmpty() || !notTerms.isEmpty() || !notMods.isEmpty();
         knownCount = 0;
-        for (Row r : table.rows) {
-            if (haveOnly && !haveItems.contains(r.item)) continue;
+        List<Row> listed = table.rows;
+        List<Row> own = ownRows();
+        if (!own.isEmpty()) {
+            listed = new ArrayList<>(table.rows.size() + own.size());
+            listed.addAll(table.rows);
+            listed.addAll(own);
+        }
+        for (Row r : listed) {
+            if (haveOnly && !have(r)) continue;
             if (facet != null && !r.facets.contains(facet)) continue;
             boolean known = !masking || com.bestinpack.client.Discovery.isKnown(r.item);
             if (!known && searching) continue; // a name search must not reveal undiscovered items
@@ -655,7 +725,7 @@ public class BestInPackScreen extends Screen {
     }
 
     private boolean preferAsHead(Row candidate, Row current) {
-        boolean cHave = haveItems.contains(candidate.item), hHave = haveItems.contains(current.item);
+        boolean cHave = have(candidate), hHave = have(current);
         if (cHave != hHave) return cHave;
         return candidate.rawId < current.rawId;
     }
@@ -912,7 +982,7 @@ public class BestInPackScreen extends Screen {
                 else context.fill(panelLeft, y, panelRight, y + rowH, theme.hover());
                 hoveredGroup = g;
             }
-            if (highlightItem != null && System.currentTimeMillis() < highlightUntil && holds(g, highlightItem)) {
+            if (highlightItem != null && System.currentTimeMillis() < highlightUntil && holds(g, highlightItem, highlightRow)) {
                 context.fill(panelLeft, y, panelRight, y + rowH, (theme.sorted() & 0x00FFFFFF) | 0x30000000);
                 Gfx.outline(context, panelLeft, y, panelRight - panelLeft, rowH, theme.sorted());
             }
@@ -1032,7 +1102,13 @@ public class BestInPackScreen extends Screen {
         return out;
     }
 
-    private static boolean holds(Group g, Item item) {
+    /** True when the group holds the row – or, with no row given, any row of the item. */
+    private static boolean holds(Group g, Item item, Row row) {
+        if (row != null) {
+            if (g.head == row) return true;
+            for (Row o : g.others) if (o == row) return true;
+            return false;
+        }
         if (g.head.item == item) return true;
         for (Row o : g.others) if (o.item == item) return true;
         return false;
@@ -1114,8 +1190,8 @@ public class BestInPackScreen extends Screen {
     private void renderFrozenCells(GuiGraphics context, Group g, int position, int y) {
         Row r = g.head;
         int textY = y + (rowH - this.font.lineHeight) / 2 + 1;
-        boolean have = haveItems.contains(r.item);
-        if (!have) for (Row o : g.others) if (haveItems.contains(o.item)) { have = true; break; }
+        boolean have = have(r);
+        if (!have) for (Row o : g.others) if (have(o)) { have = true; break; }
         boolean medals = medalsShown();
         for (int i = 0; i < frozenCols.size(); i++) {
             Column c = frozenCols.get(i);
@@ -1323,6 +1399,7 @@ public class BestInPackScreen extends Screen {
         if ((left || rightBtn) && mx >= panelLeft && mx < panelRight && my >= listTop && my < listEnd()) {
             searchField.setFocused(false);
             highlightItem = null;
+            highlightRow = null;
             int idx = (int) ((my - listTop + scroll) / rowH);
             if (idx >= 0 && idx < visible.size()) {
                 if (isKnown(visible.get(idx))) onRowClicked(visible.get(idx).head, rightBtn);
@@ -1516,6 +1593,21 @@ public class BestInPackScreen extends Screen {
                     + (effects >= 0 ? " [" + g.head.text(effects) + "]" : ""));
         }
         return out;
+    }
+
+    /** Self-test: where in the visible list the row of this very piece is, or -1. */
+    public int pieceRowForTest(ItemStack piece) {
+        Row row = ItemIndex.pieceRow(category, piece);
+        if (row == null) return -1;
+        for (int i = 0; i < visible.size(); i++) if (holds(visible.get(i), piece.getItem(), row)) return i;
+        return -1;
+    }
+
+    /** Self-test: the "Have" filter, as its button sets it. */
+    public void setHaveForTest(boolean on) {
+        haveOnly = on;
+        haveButton.setMessage(haveLabel());
+        applyFilter();
     }
 
     public int shownColumnCountForTest() {

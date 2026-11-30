@@ -76,6 +76,32 @@ public final class ItemIndex {
 
     private static final Map<Category, Table> TABLES = new EnumMap<>(Category.class);
     private static final Map<Item, List<RankEntry>> RANKS = new HashMap<>();
+    /** The rows of items that are ranked piece by piece ({@link Row#variant}), and the tooltip ranks of each row. */
+    private static final Map<Item, List<Row>> VARIANT_ROWS = new java.util.IdentityHashMap<>();
+    private static final Map<Row, List<RankEntry>> ROW_RANKS = new java.util.IdentityHashMap<>();
+    /** What the last rebuild ranked with – a player's own piece of gear is placed with the same. */
+    private static Object pieceCtx;
+    private static Player piecePlayer;
+    private static final Category[] GEAR = {Category.ARMOR, Category.WEAPONS};
+    /** The rankings that go by item; armor, weapons and tools go by the numbers of the piece. */
+    private static final java.util.Set<String> ITEM_GROUPS = java.util.Set.of("food", "fuels");
+    /** The ranked rows of each item in the armor and in the weapon table. */
+    private static final Map<Category, Map<Item, List<Row>>> GEAR_ROWS = new EnumMap<>(Category.class);
+    /**
+     * What a stack is in a gear table – the ranked row with its numbers, a row of its own ({@link Row#own}) when no
+     * ranked row has them, or null – by table and the hash of the stack's data.
+     */
+    private static final Map<Long, Row> MATCHES = lru(512);
+    /** True while a piece is being placed: no rank lines go into the tooltip that is read for its notes. */
+    private static boolean placing;
+    /** True while a piece is placed for a tooltip: its own tooltip is not read (no notes). */
+    private static boolean skipNotes;
+
+    private static <K, V> Map<K, V> lru(int size) {
+        return new java.util.LinkedHashMap<>(64, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<K, V> eldest) { return size() > size; }
+        };
+    }
     private static boolean dirty = true;
     private static boolean building = false;
     /** The last build had a world, so feature flags (and entity-dependent data) were available. */
@@ -108,6 +134,12 @@ public final class ItemIndex {
     public static void clear() {
         TABLES.clear();
         RANKS.clear();
+        VARIANT_ROWS.clear();
+        ROW_RANKS.clear();
+        MATCHES.clear();
+        GEAR_ROWS.clear();
+        pieceCtx = null;
+        piecePlayer = null;
         dirty = true;
         fuelData = false;
         builtWithWorld = false;
@@ -140,6 +172,220 @@ public final class ItemIndex {
         return list == null ? List.of() : list;
     }
 
+    /**
+     * Rank lines for the tooltip of this stack. Food and fuel are ranked by item. A piece of armor, a weapon or a
+     * tool is ranked by its own numbers: where a ranked row has them it has that row's places, otherwise (gear built
+     * from parts, a sword with a bonus of its own) the places it would take.
+     */
+    public static List<RankEntry> ranksFor(ItemStack stack) {
+        if (building || placing) return List.of();
+        List<RankEntry> byItem = RANKS.get(stack.getItem());
+        // Pieces are told apart on the game's own thread only – other mods may read tooltips from a worker thread
+        // (search indexes), and what is remembered about pieces is not made for that.
+        if (!gearLike(stack) || !net.minecraft.client.Minecraft.getInstance().isSameThread()) return byItem == null ? List.of() : byItem;
+        List<RankEntry> out = new ArrayList<>(4);
+        if (byItem != null) for (RankEntry e : byItem) if (ITEM_GROUPS.contains(e.groupKey())) out.add(e);
+        for (Category c : GEAR) {
+            Row r = match(c, stack);
+            if (r == null) continue;
+            List<RankEntry> ranks = r.own ? r.entries : ROW_RANKS.get(r);
+            if (ranks != null) for (RankEntry e : ranks) if (!names(out, e.groupKey())) out.add(e);
+        }
+        return out;
+    }
+
+    private static boolean names(List<RankEntry> list, String groupKey) {
+        for (RankEntry e : list) if (e.groupKey().equals(groupKey)) return true;
+        return false;
+    }
+
+    /** What the index reads from a stack, as text (for the self-test log). */
+    public static String describePiece(ItemStack stack) {
+        StringBuilder sb = new StringBuilder(stack.getHoverName().getString());
+        for (Category c : GEAR) {
+            Row r = bare(c, one(stack), false);
+            sb.append(' ').append(c).append('=').append(r == null ? "no row" : java.util.Arrays.toString(r.values));
+        }
+        return sb.toString();
+    }
+
+    /** The items that are ranked piece by piece from the creative inventory's variants (for the self-test). */
+    public static java.util.Set<Item> pieceRankedItems() {
+        return new java.util.HashSet<>(VARIANT_ROWS.keySet());
+    }
+
+    /**
+     * The row of a piece of armor, a weapon or a tool in a gear table: the ranked row that has its numbers, or a
+     * row of its own ({@link Row#own}, not part of the table, with the places it would take and its notes) when no
+     * ranked row has them. Null when the stack does not belong in the table. Wear, a name and ordinary enchantments
+     * do not make a piece its own – only other numbers do.
+     */
+    public static Row pieceRow(Category category, ItemStack stack) {
+        if (building || placing || stack.isEmpty()) return null;
+        if (category != Category.ARMOR && category != Category.WEAPONS) return null;
+        if (!gearLike(stack) || !net.minecraft.client.Minecraft.getInstance().isSameThread()) return null;
+        Row r = match(category, stack);
+        if (r == null || !r.own || r.full) return r;
+        // A tooltip does not need the notes of an own piece, the screen shows them: read once.
+        Row full = bare(category, one(stack), true);
+        if (full == null) {
+            r.full = true;
+            return r;
+        }
+        full.own = true;
+        full.full = true;
+        full.variant = true;
+        full.ranks.putAll(r.ranks);
+        full.entries = r.entries;
+        MATCHES.put(matchKey(category, stack), full);
+        return full;
+    }
+
+    /** True for a stack that can have numbers of its own in the armor or the weapon table. */
+    private static boolean gearLike(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        Item item = stack.getItem();
+        for (Category c : GEAR) {
+            Map<Item, List<Row>> rows = GEAR_ROWS.get(c);
+            if (rows != null && rows.containsKey(item)) return true;
+        }
+        if (stack.isDamageableItem()) return true;
+        //#if MC >= 1.20.5
+        return !java.util.Objects.equals(stack.get(DataComponents.ATTRIBUTE_MODIFIERS), item.components().get(DataComponents.ATTRIBUTE_MODIFIERS));
+        //#else
+        //$$ return stack.hasTag() && stack.getTag().contains("AttributeModifiers");
+        //#endif
+    }
+
+    private static long matchKey(Category category, ItemStack stack) {
+        return ((long) category.ordinal() << 32) | (pieceHash(stack) & 0xffffffffL);
+    }
+
+    private static Row match(Category category, ItemStack stack) {
+        Table table = TABLES.get(category);
+        if (table == null) return null;
+        long key = matchKey(category, stack);
+        if (MATCHES.containsKey(key)) return MATCHES.get(key);
+        Map<Item, List<Row>> byItem = GEAR_ROWS.get(category);
+        List<Row> ranked = byItem == null ? null : byItem.get(stack.getItem());
+        Row mine = bare(category, one(stack), false);
+        Row found = null;
+        if (mine == null) {
+            // Not read as gear (or reading it failed): what the item is ranked as, where that is one plain row.
+            if (ranked != null && ranked.size() == 1 && !ranked.get(0).variant) found = ranked.get(0);
+        } else {
+            if (ranked != null) for (Row r : ranked) if (sameNumbers(table, r, mine)) { found = r; break; }
+            if (found == null) {
+                mine.own = true;
+                mine.variant = true;
+                List<RankEntry> entries = new ArrayList<>(3);
+                for (View v : views(category, table)) {
+                    int[] p = placeOf(table, mine, v);
+                    if (p == null) continue;
+                    mine.ranks.put(v.view(), p[0]);
+                    if (v.groupKey() != null) entries.add(new RankEntry(v.groupKey(), p[0], p[1]));
+                }
+                mine.entries = entries;
+                found = mine;
+            }
+        }
+        MATCHES.put(key, found);
+        return found;
+    }
+
+    /** True when two rows of a table have the same numbers – the text columns (notes, bonuses) do not count. */
+    private static boolean sameNumbers(Table table, Row a, Row b) {
+        for (int i = 0; i < table.columns.size(); i++) {
+            if (table.columns.get(i).kind() != Column.Kind.NUMBER) continue;
+            if (a.hasValue(i) != b.hasValue(i)) return false;
+            if (a.hasValue(i) && Double.compare(a.value(i), b.value(i)) != 0) return false;
+        }
+        return true;
+    }
+
+    /** One ranking of a table: all of it ("") or one chip, by one column. The group key names the tooltip line. */
+    private record View(String view, String groupKey, int column) {}
+
+    /** The rankings of the armor and weapon tables, as {@link #computeRanks} makes them. */
+    private static List<View> views(Category category, Table table) {
+        List<View> out = new ArrayList<>();
+        out.add(new View("", null, table.defaultSort));
+        for (String facet : table.facets()) {
+            out.add(new View(facet, category == Category.ARMOR ? slotGroupKey(facet) : facet.toLowerCase(Locale.ROOT), table.sortFor(facet)));
+        }
+        return out;
+    }
+
+    private static ItemStack one(ItemStack stack) {
+        ItemStack c = stack.copy();
+        c.setCount(1);
+        return c;
+    }
+
+    /** A number that changes with the data of a stack: the key of what is remembered about a piece. */
+    private static int pieceHash(ItemStack stack) {
+        //#if MC >= 1.20.5
+        return ItemStack.hashItemAndComponents(stack);
+        //#else
+        //$$ return 31 * System.identityHashCode(stack.getItem()) + (stack.getTag() == null ? 0 : stack.getTag().hashCode());
+        //#endif
+    }
+
+    /** The row of a piece as the index would make it – not added to the table, and without places. */
+    private static Row bare(Category category, ItemStack piece, boolean withNotes) {
+        Table table = TABLES.get(category);
+        if (table == null) return null;
+        var key = BuiltInRegistries.ITEM.getKey(piece.getItem());
+        String id = key.toString();
+        String modId = key.getNamespace();
+        // The row is made in an empty table of the same shape: the ranked table itself is never touched.
+        Table scratch = category == Category.ARMOR ? armorTable() : weaponsTable();
+        boolean wasPlacing = placing, wasSkipping = skipNotes;
+        placing = true;
+        skipNotes = !withNotes;
+        try {
+            String name = piece.getHoverName().getString();
+            if (category == Category.ARMOR) indexArmor(scratch, piece, id, modId, modDisplayName(modId), name, pieceCtx, piecePlayer);
+            else indexWeapon(scratch, piece, id, modId, modDisplayName(modId), name, pieceCtx, piecePlayer);
+        } catch (Throwable t) {
+            BestInPack.LOGGER.debug("Placing a piece of {} failed", id, t);
+        } finally {
+            placing = wasPlacing;
+            skipNotes = wasSkipping;
+        }
+        if (scratch.rows.isEmpty() || scratch.columns.size() != table.columns.size()) return null;
+        return scratch.rows.get(scratch.rows.size() - 1);
+    }
+
+    /**
+     * The place a row that is not in the table would take in one of its rankings, and the number of places there
+     * would be with it: {place, places}. Null when the row is not part of that ranking. Compared by the numbers
+     * only – the notes of a piece are not read for a tooltip – so it shares the place of a row with equal numbers.
+     */
+    private static int[] placeOf(Table table, Row piece, View v) {
+        if (!piece.hasValue(v.column())) return null;
+        if (!v.view().isEmpty() && !piece.facets.contains(v.view())) return null;
+        Comparator<Row> numbers = table.columnComparator(v.column(), true);
+        for (int i = 0; i < table.columns.size(); i++) {
+            if (i == v.column() || table.columns.get(i).kind() != Column.Kind.NUMBER) continue;
+            numbers = numbers.thenComparing(table.columnComparator(i, true));
+        }
+        int better = 0, places = 0;
+        boolean shared = false;
+        for (Row r : table.rows) {
+            Integer place = r.ranks.get(v.view());
+            if (place == null) continue;
+            if (place > places) places = place;
+            int c = numbers.compare(r, piece);
+            if (c < 0) {
+                if (place > better) better = place;
+            } else if (c == 0) {
+                shared = true;
+            }
+        }
+        return new int[]{better + 1, shared ? places : places + 1};
+    }
+
     public static void ensureBuilt(Level world, Player player) {
         if (building) return;
         // An index built without a world is upgraded once a world is available (feature flags, mod hooks).
@@ -167,6 +413,10 @@ public final class ItemIndex {
         long start = System.currentTimeMillis();
         TABLES.clear();
         RANKS.clear();
+        VARIANT_ROWS.clear();
+        ROW_RANKS.clear();
+        MATCHES.clear();
+        GEAR_ROWS.clear();
         com.bestinpack.config.Config config = com.bestinpack.config.Config.get();
         builtHidden = config.hiddenSignature();
         boolean viewerHiding = config.respectJeiHiding && com.bestinpack.compat.RecipeViewers.hidingReady();
@@ -181,6 +431,8 @@ public final class ItemIndex {
         //#else
         //$$ Object tooltipContext = null; // 1.20.4 and older: tooltips need no context
         //#endif
+        pieceCtx = tooltipContext;
+        piecePlayer = player;
 
         Table food = foodTable();
         Table armor = armorTable();
@@ -240,6 +492,14 @@ public final class ItemIndex {
             }
         }
 
+        if (creative != null) {
+            try {
+                indexVariants(armor, weapons, world, player, tooltipContext, config, viewerHiding);
+            } catch (Throwable t) {
+                BestInPack.LOGGER.warn("Could not rank the creative inventory's variants of items", t);
+            }
+        }
+
         fuelData = Platform.get().hasFuelData(world);
         builtWithWorld = world != null;
 
@@ -249,6 +509,11 @@ public final class ItemIndex {
         TABLES.put(Category.FUEL, fuel);
 
         computeRanks(food, armor, weapons, fuel);
+        for (Category c : GEAR) {
+            Map<Item, List<Row>> byItem = new java.util.IdentityHashMap<>();
+            for (Row r : (c == Category.ARMOR ? armor : weapons).rows) byItem.computeIfAbsent(r.item, k -> new ArrayList<>(1)).add(r);
+            GEAR_ROWS.put(c, byItem);
+        }
 
         dirty = false;
         buildMillis = System.currentTimeMillis() - start;
@@ -877,6 +1142,80 @@ public final class ItemIndex {
         table.rows.add(row);
     }
 
+    // ------------------------------------------------------------------ variants
+
+    /**
+     * Gear that only has stats once it is built from parts (Silent Gear): the item's default stack is an empty
+     * shell, and the creative inventory shows sample pieces instead - every tool in sixteen materials. Each shown
+     * piece with stats of its own gets a row in the armor and weapon tables; the shell's row goes when the creative
+     * inventory does not show the shell itself. Food and fuel stay one row per item.
+     */
+    private static void indexVariants(Table armor, Table weapons, Level world, Player player, Object ctx,
+                                      com.bestinpack.config.Config config, boolean viewerHiding) {
+        int pieces = 0, items = 0;
+        for (Map.Entry<Item, List<ItemStack>> e : CreativeItems.variants().entrySet()) {
+            Item item = e.getKey();
+            //#if MC >= 1.19.3
+            if (world != null && !item.isEnabled(world.enabledFeatures())) continue;
+            //#endif
+            var key = BuiltInRegistries.ITEM.getKey(item);
+            String id = key.toString();
+            String modId = key.getNamespace();
+            String modName = modDisplayName(modId);
+            if (config.isHidden(id, modId, modName)) continue;
+            boolean plain = CreativeItems.showsPlain(item);
+            int added = addVariantRows(armor, true, item, e.getValue(), plain, id, modId, modName, ctx, player, viewerHiding)
+                    + addVariantRows(weapons, false, item, e.getValue(), plain, id, modId, modName, ctx, player, viewerHiding);
+            BestInPack.LOGGER.debug("Creative variants of {}: {} shown, {} ranked piece by piece, default stack shown: {}", id, e.getValue().size(), added, plain);
+            if (added > 0) {
+                pieces += added;
+                items++;
+            }
+        }
+        if (pieces > 0) BestInPack.LOGGER.info("Best in Pack ranked {} pieces of {} items by the stats of each piece (creative inventory variants)", pieces, items);
+    }
+
+    /** Adds the rows of one item's shown pieces to a table; returns how many were added. */
+    private static int addVariantRows(Table table, boolean armorTable, Item item, List<ItemStack> shown, boolean plain,
+                                      String id, String modId, String modName, Object ctx, Player player, boolean viewerHiding) {
+        List<Row> own = new ArrayList<>(2);   // what the default stack gave: one row, or none
+        for (Row r : table.rows) if (r.item == item) own.add(r);
+        List<Row> added = new ArrayList<>();
+        for (ItemStack piece : shown) {
+            try {
+                //#if MC >= 1.18.2
+                if (piece.is(HIDDEN_FROM_VIEWERS)) continue;
+                //#endif
+                if (viewerHiding && com.bestinpack.compat.RecipeViewers.isHidden(piece)) continue;
+                String name = piece.getHoverName().getString();
+                int before = table.rows.size();
+                if (armorTable) indexArmor(table, piece, id, modId, modName, name, ctx, player);
+                else indexWeapon(table, piece, id, modId, modName, name, ctx, player);
+                if (table.rows.size() == before) continue;
+                Row row = table.rows.remove(table.rows.size() - 1);
+                boolean known = false;
+                for (Row o : own) if (o.sameStats(row) && o.name.equals(row.name)) { known = true; break; }
+                if (!known) for (Row o : added) if (o.sameStats(row) && o.name.equals(row.name)) { known = true; break; }
+                if (!known) added.add(row);
+            } catch (Throwable t) {
+                BestInPack.LOGGER.debug("Indexing a variant of {} failed", id, t);
+            }
+        }
+        if (added.isEmpty()) return 0;
+        List<Row> pieces = VARIANT_ROWS.computeIfAbsent(item, k -> new ArrayList<>());
+        if (!plain) table.rows.removeAll(own);   // the empty shell nobody can hold
+        else for (Row o : own) {
+            o.variant = true;
+            pieces.add(o);
+        }
+        for (Row r : added) {
+            r.variant = true;
+            table.rows.add(r);
+            pieces.add(r);
+        }
+        return added.size();
+    }
+
     // ------------------------------------------------------------------ ranks
 
     /**
@@ -931,7 +1270,9 @@ public final class ItemIndex {
             Row r = sorted.get(i);
             r.ranks.put(view, places[i]);
             if (groupKey != null) {
-                RANKS.computeIfAbsent(r.item, k -> new ArrayList<>(2)).add(new RankEntry(groupKey, places[i], total));
+                RankEntry entry = new RankEntry(groupKey, places[i], total);
+                ROW_RANKS.computeIfAbsent(r, k -> new ArrayList<>(2)).add(entry);
+                if (!r.variant) RANKS.computeIfAbsent(r.item, k -> new ArrayList<>(2)).add(entry);
             }
         }
     }
@@ -1037,6 +1378,7 @@ public final class ItemIndex {
 
     /** Mod-written tooltip lines (abilities, lore) – everything that is not a standard stat line. */
     private static String collectNotes(ItemStack stack, Object ctx, Player player) {
+        if (skipNotes) return "";
         List<Component> lines;
         try {
             //#if MC >= 1.20.5

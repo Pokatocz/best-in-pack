@@ -37,6 +37,10 @@ public final class BestInPackClient {
     /** Ticks to wait after joining before the index is built, so the join itself is not slowed down. */
     private static final int BUILD_DELAY_TICKS = 40;
     private static int buildCountdown = -1;
+    /** True from joining until the world is on screen – the delay before the first build starts only then. */
+    private static boolean awaitingWorld;
+    /** The longest wait for the world to show, in ticks; after it the index is built anyway. */
+    private static int worldWait;
 
     /**
      * Opens Best in Pack from another screen: on the hovered item's row when there is one, otherwise as usual.
@@ -56,7 +60,7 @@ public final class BestInPackClient {
         if (client.level == null || HoveredItem.typing(screen)) return false;
         ItemStack hovered = HoveredItem.get(screen);
         if (hovered.isEmpty() && !(screen instanceof AbstractContainerScreen<?>)) return false;
-        com.bestinpack.client.Screens.set(hovered.isEmpty() ? new BestInPackScreen(screen) : BestInPackScreen.openAt(screen, hovered.getItem()));
+        com.bestinpack.client.Screens.set(hovered.isEmpty() ? new BestInPackScreen(screen) : BestInPackScreen.openAt(screen, hovered));
         return !hovered.isEmpty();
     }
 
@@ -73,7 +77,15 @@ public final class BestInPackClient {
         }
         // Build the index shortly after joining, so the first Shift-tooltip or screen opening is instant.
         if (buildCountdown > 0 && client.level != null && client.player != null) {
-            if (--buildCountdown == 0) {
+            boolean wait = false;
+            // The delay starts when the world is on screen, not under "Loading terrain": what a server sends after
+            // the login (a mod's own data such as Silent Gear's materials, NeoForge's data maps with mod fuels) can
+            // arrive seconds after the join when the server is busy, and an index built before that misses it.
+            if (awaitingWorld) {
+                if (com.bestinpack.client.Screens.current() == null || --worldWait <= 0) awaitingWorld = false;
+                else wait = true;
+            }
+            if (!wait && --buildCountdown == 0) {
                 if (!ItemIndex.isBuilt()) ItemIndex.ensureBuilt(client.level, client.player);
                 JoinMessages.afterJoin(client);
             }
@@ -85,6 +97,8 @@ public final class BestInPackClient {
         Config.reload(); // settings edited while playing (e.g. the chat messages) apply from the next join
         ItemIndex.markDirty();
         buildCountdown = BUILD_DELAY_TICKS;
+        awaitingWorld = true;
+        worldWait = 1200;
         Discovery.onJoin(Minecraft.getInstance());
     }
 
@@ -147,7 +161,7 @@ public final class BestInPackClient {
         if (mode == Config.TooltipRank.OFF) return;
         if (mode == Config.TooltipRank.SHIFT && !Keys.shiftDown()) return;
         // Only reads the finished index – a tooltip never triggers the (slow) build itself.
-        List<ItemIndex.RankEntry> ranks = ItemIndex.ranksFor(stack.getItem());
+        List<ItemIndex.RankEntry> ranks = ItemIndex.ranksFor(stack);
         Config cfg = Config.get();
         for (ItemIndex.RankEntry r : ranks) {
             if (!cfg.tooltipShows(r.groupKey())) continue;

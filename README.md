@@ -22,8 +22,10 @@ better. Best in Pack reads the real stats of every item in your game and puts th
   (DPS, armor and toughness, hunger and saturation, burn time…). Click any column to sort by it.
 - **Search** by name, `@mod` to show one mod, `-word` to leave things out.
 - **Details** shows every stat, including special bonuses like flight or damage immunity.
-- **Have** shows only the items in your inventory – items you have are green in every list.
-- **Shift tooltip rank** – hold Shift over any item: *Best in Pack: #2 of 14 weapons (by DPS)*.
+- **Have** shows only the items in your inventory – items you have are green in every list. Your own gear (built
+  from parts, or with a bonus of its own) shows with its real stats.
+- **Shift tooltip rank** – hold Shift over any item: *Best in Pack: #2 of 14 weapons (by DPS)*. Armor, weapons
+  and tools are ranked by the stats of that very piece.
 - **Jump to an item** – hover an item in your inventory, JEI, REI or EMI and press B to open its row.
 - **JEI, REI and EMI** – click a row to see how to craft it, right-click to see what it is used for.
 - **Client-only** – works on any server, nothing to install there.
@@ -129,6 +131,11 @@ out of the release JARs.
 For **0.9.6** all 48 files were rebuilt, and the whole in-game test – now with the creative inventory search and
 typing B into the search boxes – ran in a real install of every loader and game version (`tools/prodself.sh`,
 85 installs: 55 with JEI, the rest have no JEI release that loads there), plus 9 more runs with EMI and REI.
+
+For **0.9.7** all 48 files were rebuilt. The in-game test also checks gear ranked by its own stats (an ordinary
+diamond sword, one with a bonus of its own and random Silent Gear gear) and ran in a real install of every loader
+and game version (84 installs, 12 of them with Silent Gear); every release JAR was started on every game version
+it covers (85 combinations).
 
 The ten files for **1.18 – 1.19.4** (added to 0.9.5 later, the 38 files above were not rebuilt) went through the same
 steps, and more of them in real installs, because recipe viewers changed a lot in those years:

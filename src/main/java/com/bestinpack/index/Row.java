@@ -24,6 +24,18 @@ public final class Row {
     public final String[] texts;
     /** True when the item class is not vanilla – its numbers may not tell the whole story. */
     public boolean custom;
+    /**
+     * True when this item is ranked piece by piece: its stats are in the stack, not in the item (gear built from
+     * parts, such as Silent Gear's), and the rows are the pieces the creative inventory shows. {@link #stack} is
+     * then one particular piece, and a rank belongs to stacks with the same stats only.
+     */
+    public boolean variant;
+    /** A row that is not part of the table: a piece of gear with numbers no ranked row has (the player's own). */
+    public boolean own;
+    /** For an {@link #own} row: its notes were read (the screen wants them, a tooltip does not). */
+    public boolean full;
+    /** For an {@link #own} row: the places it would take, as tooltip lines. */
+    public java.util.List<ItemIndex.RankEntry> entries;
     /** Primary filter-chip bucket (armor slot, tool type, …); null when the table has no facets. */
     public String facet;
     /** Every chip this row appears under (an axe is under "Axes" and "Weapons"). */
