@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.8 – for modpack authors
+- New file `config/bestinpack/overrides.json`: a modpack can set the numbers of single items (`"dps": 60`, `"+4"`,
+  `"x1.5"`, `"+20%"`) and put items on top of a ranking in its own order (`"top"`). For gear whose strength is not
+  in its numbers – special abilities, combos, late-game weapons.
+- `"showMarks"` decides whether players see what the pack set (another colour, "Set by the modpack" in tooltips).
+- Without the file nothing changes.
+- Tested on every loader and game version (85 combinations).
+
 ## 0.9.7 – your own gear
 - Armor, weapons and tools are ranked by the stats of the piece itself. Gear with stats of its own (Silent Gear,
   bonuses from item rarity mods) shows its own rank in the Shift tooltip and its own row under **Have**, and B

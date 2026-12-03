@@ -156,6 +156,7 @@ public final class Config {
     /** Re-read the file so edits made while the game runs are picked up the next time the screen opens. */
     public static Config reload() {
         instance = load();
+        Overrides.reload(); // the modpack author's numbers and places, in the file next to this one
         return instance;
     }
 
@@ -393,6 +394,44 @@ public final class Config {
                 keyConflictWarning  true = say in chat when another mod uses B too   default true
 
             A wrong value goes back to its default. Delete bestinpack.json to reset everything.
+
+
+            FOR MODPACK AUTHORS: overrides.json
+            -----------------------------------
+
+            The rankings come from the numbers on the items. Where those do not tell the whole
+            story (special abilities, combos, late-game gear), set them yourself in overrides.json
+            and ship the file with your pack. Changes apply the next time the screen opens.
+
+                {
+                  "showMarks": true,
+                  "values": {
+                    "somemod:moon_blade":       { "dps": 60 },
+                    "somemod:storm_axe":        { "damage": "+4", "speed": "x1.5" },
+                    "minecraft:golden_carrot":  { "saturation": "+20%" }
+                  },
+                  "top": {
+                    "weapons":     ["somemod:final_sword", "somemod:moon_blade"],
+                    "chestplates": ["somemod:dragon_chestplate"]
+                  }
+                }
+
+                values      numbers of single items. 60 sets the number, "+4" adds, "x1.5" multiplies,
+                            "+20%" / "-20%" changes it by a percentage. The item is then ranked by it.
+                            DPS follows a changed damage or speed, Total a changed hunger or saturation.
+                            Columns:  hunger  saturation  total  eat_time  hunger_per_sec
+                                      armor  toughness  knockback  durability  enchantability
+                                      damage  speed  dps  mining  score
+                                      burn_time  smelts  smelts_stack
+                top         items that lead a ranking, best first: #1, #2, #3… whatever their numbers.
+                            Everything else follows by its stats.
+                            Rankings: food  helmets  chestplates  leggings  boots
+                                      weapons  pickaxes  axes  shovels  hoes  fuels
+                showMarks   true = players see what you set: another colour, a line in the tooltip
+                            false = it looks like every other number                  default true
+
+            Item ids are the ones F3+H shows ("minecraft:apple"). Items of mods that are not
+            installed are skipped. Mistakes are named in the log (search for "overrides.json").
             """;
 
     private static void writeReadme() {

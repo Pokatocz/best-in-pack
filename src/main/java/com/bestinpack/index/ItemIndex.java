@@ -71,8 +71,12 @@ import java.util.Map;
  */
 public final class ItemIndex {
 
-    /** A ranking an item belongs to, e.g. "#3 of 54 chestplates". */
-    public record RankEntry(String groupKey, int rank, int total) {}
+    /** A ranking an item belongs to, e.g. "#3 of 54 chestplates"; set = the modpack's overrides.json decided it. */
+    public record RankEntry(String groupKey, int rank, int total, boolean set) {
+        public RankEntry(String groupKey, int rank, int total) {
+            this(groupKey, rank, total, false);
+        }
+    }
 
     private static final Map<Category, Table> TABLES = new EnumMap<>(Category.class);
     private static final Map<Item, List<RankEntry>> RANKS = new HashMap<>();
@@ -82,6 +86,9 @@ public final class ItemIndex {
     /** What the last rebuild ranked with – a player's own piece of gear is placed with the same. */
     private static Object pieceCtx;
     private static Player piecePlayer;
+    /** The modpack's own numbers and places (overrides.json) the last rebuild used. */
+    private static com.bestinpack.config.Overrides overrides;
+    private static String builtOverrides = "";
     private static final Category[] GEAR = {Category.ARMOR, Category.WEAPONS};
     /** The rankings that go by item; armor, weapons and tools go by the numbers of the piece. */
     private static final java.util.Set<String> ITEM_GROUPS = java.util.Set.of("food", "fuels");
@@ -283,7 +290,7 @@ public final class ItemIndex {
                     int[] p = placeOf(table, mine, v);
                     if (p == null) continue;
                     mine.ranks.put(v.view(), p[0]);
-                    if (v.groupKey() != null) entries.add(new RankEntry(v.groupKey(), p[0], p[1]));
+                    if (v.groupKey() != null) entries.add(new RankEntry(v.groupKey(), p[0], p[1], mine.pin(v.view()) != null || mine.changed()));
                 }
                 mine.entries = entries;
                 found = mine;
@@ -306,10 +313,10 @@ public final class ItemIndex {
     /** One ranking of a table: all of it ("") or one chip, by one column. The group key names the tooltip line. */
     private record View(String view, String groupKey, int column) {}
 
-    /** The rankings of the armor and weapon tables, as {@link #computeRanks} makes them. */
+    /** The rankings of a table, as {@link #computeRanks} makes them. */
     private static List<View> views(Category category, Table table) {
         List<View> out = new ArrayList<>();
-        out.add(new View("", null, table.defaultSort));
+        out.add(new View("", category == Category.FOOD ? "food" : category == Category.FUEL ? "fuels" : null, table.defaultSort));
         for (String facet : table.facets()) {
             out.add(new View(facet, category == Category.ARMOR ? slotGroupKey(facet) : facet.toLowerCase(Locale.ROOT), table.sortFor(facet)));
         }
@@ -365,7 +372,19 @@ public final class ItemIndex {
     private static int[] placeOf(Table table, Row piece, View v) {
         if (!piece.hasValue(v.column())) return null;
         if (!v.view().isEmpty() && !piece.facets.contains(v.view())) return null;
-        Comparator<Row> numbers = table.columnComparator(v.column(), true);
+        Integer pin = piece.pin(v.view());
+        if (pin != null) {
+            // The modpack placed this item: every piece of it has the place of its ranked row.
+            int places = 0, mine = 0;
+            for (Row r : table.rows) {
+                Integer place = r.ranks.get(v.view());
+                if (place == null) continue;
+                if (place > places) places = place;
+                if (mine == 0 && pin.equals(r.pin(v.view()))) mine = place;
+            }
+            if (mine > 0) return new int[]{mine, places};
+        }
+        Comparator<Row> numbers = pinsFirst(v.view()).thenComparing(table.columnComparator(v.column(), true));
         for (int i = 0; i < table.columns.size(); i++) {
             if (i == v.column() || table.columns.get(i).kind() != Column.Kind.NUMBER) continue;
             numbers = numbers.thenComparing(table.columnComparator(i, true));
@@ -392,7 +411,8 @@ public final class ItemIndex {
         com.bestinpack.config.Config config = com.bestinpack.config.Config.get();
         String hidden = config.hiddenSignature();
         boolean viewerNow = config.respectJeiHiding && com.bestinpack.compat.RecipeViewers.hidingReady();
-        if (dirty || (world != null && !builtWithWorld) || !hidden.equals(builtHidden) || (viewerNow && !builtWithViewer)) {
+        boolean newOverrides = !com.bestinpack.config.Overrides.get().signature().equals(builtOverrides);
+        if (dirty || (world != null && !builtWithWorld) || !hidden.equals(builtHidden) || (viewerNow && !builtWithViewer) || newOverrides) {
             rebuild(world, player);
         }
     }
@@ -419,6 +439,8 @@ public final class ItemIndex {
         GEAR_ROWS.clear();
         com.bestinpack.config.Config config = com.bestinpack.config.Config.get();
         builtHidden = config.hiddenSignature();
+        overrides = com.bestinpack.config.Overrides.get();
+        builtOverrides = overrides.signature();
         boolean viewerHiding = config.respectJeiHiding && com.bestinpack.compat.RecipeViewers.hidingReady();
         builtWithViewer = viewerHiding;
         int hiddenByViewer = 0;
@@ -513,6 +535,12 @@ public final class ItemIndex {
             Map<Item, List<Row>> byItem = new java.util.IdentityHashMap<>();
             for (Row r : (c == Category.ARMOR ? armor : weapons).rows) byItem.computeIfAbsent(r.item, k -> new ArrayList<>(1)).add(r);
             GEAR_ROWS.put(c, byItem);
+        }
+
+        if (!overrides.isEmpty()) {
+            java.util.Set<String> missing = overrides.itemIds();
+            for (Item item : BuiltInRegistries.ITEM) missing.remove(BuiltInRegistries.ITEM.getKey(item).toString());
+            if (!missing.isEmpty()) BestInPack.LOGGER.info("overrides.json: {} items are not in this game and are skipped: {}", missing.size(), missing);
         }
 
         dirty = false;
@@ -715,6 +743,7 @@ public final class ItemIndex {
         // and food with no effect at all last – it is the uninteresting case when you sort by this column.
         row.values[F_EFFECTS] = effects.isEmpty() ? NO_EFFECT : effectScore;
         row.custom = isCustomClass(stack.getItem());
+        applyOverrides(table, row);
         table.rows.add(row);
     }
 
@@ -825,6 +854,7 @@ public final class ItemIndex {
         if (row.custom && notes.isEmpty()) notes = "⚡";
         row.texts[A_NOTES] = notes;
         row.values[A_NOTES] = notes.isEmpty() ? Double.NaN : 1;
+        applyOverrides(table, row);
         table.rows.add(row);
     }
 
@@ -977,6 +1007,7 @@ public final class ItemIndex {
         if (row.custom && notes.isEmpty()) notes.append("⚡");
         row.texts[W_NOTES] = notes.toString();
         row.values[W_NOTES] = notes.isEmpty() ? Double.NaN : 1;
+        applyOverrides(table, row);
         table.rows.add(row);
     }
 
@@ -1139,6 +1170,7 @@ public final class ItemIndex {
         row.values[U_BURN] = ticks / 20.0;
         row.values[U_SMELTS] = ticks / 200.0;
         row.values[U_STACK] = ticks / 200.0 * stack.getMaxStackSize();
+        applyOverrides(table, row);
         table.rows.add(row);
     }
 
@@ -1216,6 +1248,103 @@ public final class ItemIndex {
         return added.size();
     }
 
+    // ------------------------------------------------------------------ the modpack's own numbers and places
+
+    /** The keys of every number column, as overrides.json names them. */
+    public static java.util.Set<String> numberColumnKeys() {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (Table t : List.of(foodTable(), armorTable(), weaponsTable(), fuelTable())) {
+            for (Column c : t.columns) if (c.kind() == Column.Kind.NUMBER) keys.add(c.key());
+        }
+        return keys;
+    }
+
+    /**
+     * Puts the modpack's numbers and places for this item (overrides.json) on a finished row, before it is ranked.
+     * A player's own piece gets them the same way, so it still matches the ranked row of its item.
+     */
+    private static void applyOverrides(Table table, Row row) {
+        com.bestinpack.config.Overrides o = overrides;
+        if (o == null || o.isEmpty()) return;
+        Map<String, com.bestinpack.config.Overrides.Change> set = o.valuesOf(row.id);
+        if (set != null) {
+            double[] before = row.values.clone();
+            java.util.Set<Integer> fixed = new java.util.HashSet<>();
+            for (Map.Entry<String, com.bestinpack.config.Overrides.Change> e : set.entrySet()) {
+                int col = table.indexOf(e.getKey());
+                if (col < 0 || table.columns.get(col).kind() != Column.Kind.NUMBER) continue; // a column of another tab
+                com.bestinpack.config.Overrides.Change change = e.getValue();
+                if (change.relative() && !row.hasValue(col)) continue; // the game has no number to change
+                double v = change.apply(row.values[col]);
+                if (Double.isNaN(v)) continue;
+                row.values[col] = v;
+                fixed.add(col);
+            }
+            if (!fixed.isEmpty()) {
+                derive(table, row, before, fixed);
+                row.game = before;
+            }
+        }
+        for (View v : views(table.category, table)) {
+            if (v.groupKey() == null || !row.hasValue(v.column())) continue;
+            if (!v.view().isEmpty() && !row.facets.contains(v.view())) continue;
+            Integer place = o.placeIn(v.groupKey(), row.id);
+            if (place == null) continue;
+            if (row.pins == null) row.pins = new HashMap<>(2);
+            row.pins.put(v.view(), place);
+        }
+    }
+
+    /** Numbers that are worked out from other numbers follow a change of those – unless the modpack set them too. */
+    private static void derive(Table table, Row row, double[] before, java.util.Set<Integer> fixed) {
+        switch (table.category) {
+            case FOOD -> {
+                if (!fixed.contains(F_TOTAL) && (fixed.contains(F_HUNGER) || fixed.contains(F_SAT))) {
+                    row.values[F_TOTAL] = row.values[F_HUNGER] + row.values[F_SAT];
+                }
+                if (!fixed.contains(F_PER_SEC) && (fixed.contains(F_HUNGER) || fixed.contains(F_EAT))) {
+                    double seconds = row.values[F_EAT];
+                    row.values[F_PER_SEC] = seconds > 0 ? row.values[F_HUNGER] / seconds : row.values[F_HUNGER];
+                }
+            }
+            case WEAPONS -> {
+                if (!fixed.contains(W_DPS) && (fixed.contains(W_DMG) || fixed.contains(W_SPEED)) && row.hasValue(W_DMG) && row.hasValue(W_SPEED)) {
+                    row.values[W_DPS] = row.values[W_DMG] * row.values[W_SPEED];
+                }
+                if (!fixed.contains(W_SCORE) && row.hasValue(W_SCORE) && (fixed.contains(W_MINING) || fixed.contains(W_DUR))) {
+                    // The tool score is ore levels × √mining × log10(durability): the same with the new numbers.
+                    double k = scoreDurability(row.values[W_DUR]) / scoreDurability(before[W_DUR]);
+                    if (before[W_MINING] > 0 && row.values[W_MINING] > 0) k *= Math.sqrt(row.values[W_MINING] / before[W_MINING]);
+                    row.values[W_SCORE] = before[W_SCORE] * k;
+                }
+            }
+            case FUEL -> {
+                if (!fixed.contains(U_SMELTS) && fixed.contains(U_BURN)) row.values[U_SMELTS] = row.values[U_BURN] / 10.0;
+                if (!fixed.contains(U_STACK) && (fixed.contains(U_BURN) || fixed.contains(U_SMELTS))) {
+                    row.values[U_STACK] = row.values[U_SMELTS] * row.stack.getMaxStackSize();
+                }
+            }
+            default -> {}
+        }
+    }
+
+    /** The durability part of {@link #toolScore}: unbreakable counts as 10 000 uses. */
+    private static double scoreDurability(double durability) {
+        return Math.log10(Double.isNaN(durability) || durability <= 0 ? 10_000 : Math.max(durability, 10));
+    }
+
+    /**
+     * Rows the modpack placed on top of a ranking come first, in its order ("top" in overrides.json); all other
+     * rows compare equal here, so what is chained after this orders them.
+     */
+    public static Comparator<Row> pinsFirst(String view) {
+        return (a, b) -> {
+            Integer pa = a.pin(view), pb = b.pin(view);
+            if (pa == null) return pb == null ? 0 : 1;
+            return pb == null ? -1 : Integer.compare(pa, pb);
+        };
+    }
+
     // ------------------------------------------------------------------ ranks
 
     /**
@@ -1252,7 +1381,8 @@ public final class ItemIndex {
     private static void rank(Table table, List<Row> rows, String view, String groupKey, int column) {
         List<Row> sorted = new ArrayList<>();
         for (Row r : rows) if (r.hasValue(column)) sorted.add(r);
-        Comparator<Row> stats = table.statsComparator(column, true);
+        // What the modpack placed on top comes first, in its order; then the numbers decide.
+        Comparator<Row> stats = pinsFirst(view).thenComparing(table.statsComparator(column, true));
         sorted.sort(stats.thenComparing(r -> r.nameLower));
         // Dense ranking: a group of items with identical stats takes one place (1, 2, 2, 3), so the twenty
         // boats are "#6" together and the next fuel is "#7". The total is the number of places, not of items.
@@ -1270,7 +1400,7 @@ public final class ItemIndex {
             Row r = sorted.get(i);
             r.ranks.put(view, places[i]);
             if (groupKey != null) {
-                RankEntry entry = new RankEntry(groupKey, places[i], total);
+                RankEntry entry = new RankEntry(groupKey, places[i], total, r.pin(view) != null || r.changed());
                 ROW_RANKS.computeIfAbsent(r, k -> new ArrayList<>(2)).add(entry);
                 if (!r.variant) RANKS.computeIfAbsent(r.item, k -> new ArrayList<>(2)).add(entry);
             }

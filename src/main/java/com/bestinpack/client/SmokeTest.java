@@ -61,8 +61,9 @@ public final class SmokeTest {
                 case 2 -> tabs(client);
                 case 3 -> inventory(client);
                 case 4 -> {
-                    if (piecesDone) finish(client);
-                    else pieces(client);
+                    if (!piecesDone) pieces(client);
+                    else if (!overridesDone) overrides(client);
+                    else finish(client);
                 }
                 case 5 -> survival(client);
                 case 6 -> emiSearch(client);
@@ -1219,6 +1220,156 @@ public final class SmokeTest {
         int rows = pieceScreen.visibleRowCountForTest();
         check(pieceScreen.pieceRowForTest(piece) >= 0 && rows >= 1 && rows <= piecesHeld + 1,
                 "\"Have\" lists " + what + " as a row (" + rows + " rows for " + piecesHeld + " pieces held)");
+    }
+
+    // ------------------------------------------------------------------ overrides.json: the modpack's numbers and places
+
+    private static boolean overridesDone;
+
+    private static com.bestinpack.index.Row tableRow(Minecraft client, Category c, net.minecraft.world.item.Item item) {
+        com.bestinpack.index.Table t = ItemIndex.get(c, client.level, client.player);
+        if (t != null) for (com.bestinpack.index.Row r : t.rows) if (r.item == item) return r;
+        return null;
+    }
+
+    private static double cell(Minecraft client, Category c, net.minecraft.world.item.Item item, String column) {
+        com.bestinpack.index.Row r = tableRow(client, c, item);
+        return r == null ? Double.NaN : r.value(ItemIndex.get(c, client.level, client.player).indexOf(column));
+    }
+
+    private static boolean near(double a, double b) {
+        return Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+    }
+
+    private static boolean setIn(ItemStack s, String group) {
+        for (ItemIndex.RankEntry e : ItemIndex.ranksFor(s)) if (e.groupKey().equals(group)) return e.set();
+        return false;
+    }
+
+    /**
+     * A modpack's overrides.json: numbers set, added to and multiplied (and the numbers that follow from them), items
+     * placed on top of rankings, mistakes named and skipped – and everything as before once the file is back.
+     */
+    private static void overrides(Minecraft client) {
+        overridesDone = true;   // one tick; whatever happens here, the test goes on
+        ticks = 0;
+        if (client.level == null || client.player == null) return;
+        Path file = com.bestinpack.config.Overrides.path();
+        String original = null;
+        try {
+            check(com.bestinpack.config.Overrides.COLUMNS.equals(ItemIndex.numberColumnKeys()), "overrides.json knows every number column");
+            Config.reload();
+            ItemIndex.ensureBuilt(client.level, client.player);
+            original = Files.exists(file) ? Files.readString(file) : null;
+            check(original != null && com.bestinpack.config.Overrides.get().isEmpty() && com.bestinpack.config.Overrides.get().problems.isEmpty(),
+                    "an empty overrides.json is written when there is none");
+            ItemStack gold = new ItemStack(Items.GOLDEN_SWORD), netherite = new ItemStack(Items.NETHERITE_SWORD);
+            int goldBefore = rankIn(gold, "weapons"), netheriteBefore = rankIn(netherite, "weapons");
+            int kelpBefore = rankIn(new ItemStack(Items.DRIED_KELP), "food");
+            double woodScore = cell(client, Category.WEAPONS, Items.WOODEN_PICKAXE, "score");
+            double stoneDamage = cell(client, Category.WEAPONS, Items.STONE_SWORD, "damage"), stoneSpeed = cell(client, Category.WEAPONS, Items.STONE_SWORD, "speed");
+            double ironDps = cell(client, Category.WEAPONS, Items.IRON_SWORD, "dps");
+            double breadSaturation = cell(client, Category.FOOD, Items.BREAD, "saturation");
+            double coalBurn = cell(client, Category.FUEL, Items.COAL, "burn_time");
+            check(goldBefore > 4 && !setIn(gold, "weapons"), "before: the golden sword is #" + goldBefore + " of the weapons, nothing set");
+
+            Files.writeString(file, "{ this is not JSON");
+            Config.reload();
+            com.bestinpack.config.Overrides broken = com.bestinpack.config.Overrides.get();
+            check(broken.isEmpty() && broken.problems.size() == 1 && Files.readString(file).equals("{ this is not JSON"),
+                    "a file that cannot be read changes nothing, is named and is left alone " + broken.problems);
+
+            Files.writeString(file, String.join("\n",
+                    "{",
+                    "  // what a modpack author writes; comments are fine",
+                    "  \"showMarks\": false,",
+                    "  \"values\": {",
+                    "    \"minecraft:wooden_sword\": { \"dps\": 1000000 },",
+                    "    \"minecraft:stone_sword\": { \"damage\": \"+100\" },",
+                    "    \"minecraft:iron_sword\": { \"DPS\": \"x2\" },",
+                    "    \"bread\": { \"hunger\": 20 },",
+                    "    \"minecraft:coal\": { \"burn_time\": \"+50%\" },",
+                    "    \"minecraft:leather_helmet\": { \"armor\": 100000 },",
+                    "    \"minecraft:wooden_pickaxe\": { \"mining\": \"x4\" },",
+                    "    \"minecraft:apple\": { \"nonsense\": 3, \"hunger\": \"many\" },",
+                    "    \"nomod:nothing\": { \"dps\": 5 }",
+                    "  },",
+                    "  \"top\": {",
+                    "    \"weapons\": [\"minecraft:golden_sword\", \"minecraft:wooden_axe\", \"minecraft:diamond_sword\"],",
+                    "    \"pickaxes\": \"minecraft:golden_pickaxe\",",
+                    "    \"food\": [\"minecraft:dried_kelp\"],",
+                    "    \"chest\": [\"leather_chestplate\"],",
+                    "    \"fuels\": [\"minecraft:stick\"],",
+                    "    \"spoons\": [\"minecraft:stick\"]",
+                    "  },",
+                    "  \"extra\": 1",
+                    "}"));
+            Config.reload();
+            com.bestinpack.config.Overrides o = com.bestinpack.config.Overrides.get();
+            check(!o.showMarks, "showMarks: false is read");
+            check(o.problems.size() == 4, "the four mistakes are named and skipped (unknown column, bad number, unknown ranking, unknown entry): " + o.problems);
+            ItemIndex.ensureBuilt(client.level, client.player);
+
+            check(rankIn(gold, "weapons") == 1 && rankIn(new ItemStack(Items.WOODEN_AXE), "weapons") == 2
+                            && rankIn(new ItemStack(Items.DIAMOND_SWORD), "weapons") == 3,
+                    "\"top\" puts the golden sword, the wooden axe and the diamond sword on #1, #2, #3 of the weapons (#"
+                            + rankIn(gold, "weapons") + ", #" + rankIn(new ItemStack(Items.WOODEN_AXE), "weapons") + ", #" + rankIn(new ItemStack(Items.DIAMOND_SWORD), "weapons") + ")");
+            check(rankIn(new ItemStack(Items.WOODEN_SWORD), "weapons") == 4, "a set number ranks: the wooden sword with 1 000 000 DPS is #"
+                    + rankIn(new ItemStack(Items.WOODEN_SWORD), "weapons") + " (first after the three on top)");
+            check(setIn(gold, "weapons") && setIn(new ItemStack(Items.WOODEN_SWORD), "weapons") && !setIn(netherite, "weapons"),
+                    "the tooltip knows what the modpack set (golden and wooden sword) and what it did not (netherite sword)");
+            check(rankIn(netherite, "weapons") > netheriteBefore, "the weapons below move down (netherite sword #" + netheriteBefore + " -> #" + rankIn(netherite, "weapons") + ")");
+            com.bestinpack.index.Row stone = tableRow(client, Category.WEAPONS, Items.STONE_SWORD);
+            com.bestinpack.index.Table weapons = ItemIndex.get(Category.WEAPONS, client.level, client.player);
+            int dpsCol = weapons.indexOf("dps"), dmgCol = weapons.indexOf("damage"), durCol = weapons.indexOf("durability");
+            check(stone != null && near(stone.value(dmgCol), stoneDamage + 100) && near(stone.value(dpsCol), (stoneDamage + 100) * stoneSpeed),
+                    "\"+100\" adds to the damage and the DPS follows (" + (stone == null ? "no row" : stone.value(dmgCol) + " / " + stone.value(dpsCol)) + ")");
+            check(stone != null && stone.changed(dmgCol) && stone.changed(dpsCol) && !stone.changed(durCol) && near(stone.game[dmgCol], stoneDamage),
+                    "the row knows which numbers were changed and what the game said");
+            check(near(cell(client, Category.WEAPONS, Items.IRON_SWORD, "dps"), ironDps * 2), "\"x2\" multiplies (iron sword DPS " + ironDps + " -> "
+                    + cell(client, Category.WEAPONS, Items.IRON_SWORD, "dps") + "), column names in any case");
+            check(near(cell(client, Category.WEAPONS, Items.WOODEN_PICKAXE, "score"), woodScore * 2), "the tool score follows the mining speed (x4 speed = x2 score: "
+                    + woodScore + " -> " + cell(client, Category.WEAPONS, Items.WOODEN_PICKAXE, "score") + ")");
+            check(rankIn(new ItemStack(Items.GOLDEN_PICKAXE), "pickaxes") == 1, "one item id instead of a list is fine (golden pickaxe #1 of the pickaxes)");
+            check(near(cell(client, Category.FOOD, Items.BREAD, "hunger"), 20) && near(cell(client, Category.FOOD, Items.BREAD, "total"), 20 + breadSaturation),
+                    "an id without \"minecraft:\" works and Total follows the hunger (bread " + cell(client, Category.FOOD, Items.BREAD, "total") + ")");
+            check(rankIn(new ItemStack(Items.DRIED_KELP), "food") == 1 && kelpBefore > 1, "dried kelp on top of the food (#" + kelpBefore + " -> #1)");
+            check(rankIn(new ItemStack(Items.LEATHER_HELMET), "helmets") == 1, "a set armor value makes the leather helmet #1 of the helmets");
+            check(rankIn(new ItemStack(Items.LEATHER_CHESTPLATE), "chestplates") == 1, "\"chest\" is understood as chestplates (leather chestplate #1)");
+            if (ItemIndex.hasFuelData()) {
+                check(near(cell(client, Category.FUEL, Items.COAL, "burn_time"), coalBurn * 1.5) && near(cell(client, Category.FUEL, Items.COAL, "smelts"), coalBurn * 1.5 / 10),
+                        "\"+50%\" on the burn time, and the items smelted follow (coal " + coalBurn + " s -> " + cell(client, Category.FUEL, Items.COAL, "burn_time") + " s)");
+                check(rankIn(new ItemStack(Items.STICK), "fuels") == 1, "sticks on top of the fuels");
+            }
+            if (boosted != null) {
+                check(rankIn(boosted, "weapons") == 3, "a player's own piece of an item on top has that item's place (sword with a bonus #" + rankIn(boosted, "weapons") + ")");
+            }
+
+            BestInPackScreen screen = BestInPackScreen.openAt(null, gold);
+            Screens.set(screen);
+            List<String> first = screen.firstNamesForTest(4);
+            check(first.size() == 4 && first.get(0).startsWith("Golden Sword #1/r1") && first.get(1).startsWith("Wooden Axe #2/r2")
+                    && first.get(2).startsWith("Diamond Sword #3/r3") && first.get(3).startsWith("Wooden Sword #4/r4"), "the screen lists them in that order " + first);
+            screen.toggleSortForTest("durability");
+            List<String> byDurability = screen.firstNamesForTest(1);
+            check(!byDurability.isEmpty() && !byDurability.get(0).startsWith("Golden Sword"), "sorted by another column the list is by that column " + byDurability);
+            shot(client, "smoke_overrides");
+            Screens.set(null);
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: overrides test", t);
+            check(false, "overrides test ran (" + t + ")");
+        } finally {
+            try {
+                if (original != null) Files.writeString(file, original);
+                else Files.deleteIfExists(file);
+            } catch (Exception e) {
+                log("could not put overrides.json back: " + e);
+            }
+            Config.reload();
+            ItemIndex.ensureBuilt(client.level, client.player);
+        }
+        check(com.bestinpack.config.Overrides.get().isEmpty() && rankIn(new ItemStack(Items.GOLDEN_SWORD), "weapons") > 4,
+                "with the file back, the rankings are the game's again (golden sword #" + rankIn(new ItemStack(Items.GOLDEN_SWORD), "weapons") + ")");
     }
 
     private static void finish(Minecraft client) {

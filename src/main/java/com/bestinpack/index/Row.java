@@ -36,6 +36,13 @@ public final class Row {
     public boolean full;
     /** For an {@link #own} row: the places it would take, as tooltip lines. */
     public java.util.List<ItemIndex.RankEntry> entries;
+    /**
+     * The numbers of the game where the modpack's overrides.json changed them (the same positions as
+     * {@link #values}); null when nothing was changed.
+     */
+    public double[] game;
+    /** The place the modpack gave this item on top of a ranking, by view ("" = whole tab); null when it has none. */
+    public Map<String, Integer> pins;
     /** Primary filter-chip bucket (armor slot, tool type, …); null when the table has no facets. */
     public String facet;
     /** Every chip this row appears under (an axe is under "Axes" and "Weapons"). */
@@ -71,6 +78,26 @@ public final class Row {
 
     public boolean hasValue(int col) {
         return !Double.isNaN(values[col]);
+    }
+
+    /** True when the modpack's overrides.json changed this number. */
+    public boolean changed(int col) {
+        if (game == null) return false;
+        double a = game[col], b = values[col];
+        if (Double.isNaN(a) || Double.isNaN(b)) return Double.isNaN(a) != Double.isNaN(b);
+        return a != b && Math.abs(a - b) > 1e-9;
+    }
+
+    /** True when the modpack changed any number of this row. */
+    public boolean changed() {
+        if (game == null) return false;
+        for (int i = 0; i < values.length; i++) if (changed(i)) return true;
+        return false;
+    }
+
+    /** The position the modpack gave this item on top of a ranking (0 = first), or null. */
+    public Integer pin(String view) {
+        return pins == null ? null : pins.get(view == null ? "" : view);
     }
 
     public void setFacet(String primary, String... extra) {

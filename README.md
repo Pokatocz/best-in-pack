@@ -82,6 +82,40 @@ Everything lives in `config/bestinpack/` – `bestinpack.json` is explained in t
 - `hiddenMods` / `hiddenItems` leave things out of the rankings; items hidden in JEI, REI or EMI are left out too.
 - Only items that are in the creative inventory are ranked (like JEI); `onlyCreativeItems: false` ranks everything.
 
+### Your own numbers and order (`overrides.json`)
+
+The rankings come from the numbers on the items. Where those do not tell the whole story – special abilities,
+combos, late-game gear – a modpack can set them itself in `config/bestinpack/overrides.json` and ship the file:
+
+```json
+{
+  "showMarks": true,
+  "values": {
+    "somemod:moon_blade":      { "dps": 60 },
+    "somemod:storm_axe":       { "damage": "+4", "speed": "x1.5" },
+    "minecraft:golden_carrot": { "saturation": "+20%" }
+  },
+  "top": {
+    "weapons":     ["somemod:final_sword", "somemod:moon_blade"],
+    "chestplates": ["somemod:dragon_chestplate"]
+  }
+}
+```
+
+- **`values`** – numbers of single items: `60` sets the number, `"+4"` adds, `"x1.5"` multiplies, `"+20%"` /
+  `"-20%"` changes it by a percentage. The item is ranked by the new number; DPS follows a changed damage or speed,
+  Total a changed hunger or saturation. Columns: `hunger` `saturation` `total` `eat_time` `hunger_per_sec` ·
+  `armor` `toughness` `knockback` `durability` `enchantability` · `damage` `speed` `dps` `mining` `score` ·
+  `burn_time` `smelts` `smelts_stack`.
+- **`top`** – items that lead a ranking, best first (#1, #2, #3…), whatever their numbers; everything else follows
+  by its stats. Rankings: `food` `helmets` `chestplates` `leggings` `boots` `weapons` `pickaxes` `axes` `shovels`
+  `hoes` `fuels`.
+- **`showMarks`** – `true` (default): players see what the pack set – the number in another colour, "Set by the
+  modpack" in the tooltips. `false`: it looks like every other number.
+
+Items of mods that are not installed are skipped. Mistakes in the file are named in the log (`overrides.json: …`)
+and the rest of the file still applies. Changes apply the next time the screen is opened.
+
 ## Bugs and ideas
 
 Please use the [issue tracker](../../issues/new/choose) – there are short forms for bug reports and for ideas.

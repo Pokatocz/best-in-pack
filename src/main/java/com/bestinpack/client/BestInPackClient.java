@@ -163,12 +163,18 @@ public final class BestInPackClient {
         // Only reads the finished index – a tooltip never triggers the (slow) build itself.
         List<ItemIndex.RankEntry> ranks = ItemIndex.ranksFor(stack);
         Config cfg = Config.get();
+        boolean set = false;
         for (ItemIndex.RankEntry r : ranks) {
             if (!cfg.tooltipShows(r.groupKey())) continue;
             Component group = Component.translatable("bestinpack.group." + r.groupKey());
             Component line = Component.translatable("bestinpack.tooltip.rank", r.rank(), r.total(), group)
                     .withStyle(r.rank() == 1 ? ChatFormatting.GOLD : ChatFormatting.YELLOW);
             lines.add(line);
+            set |= r.set();
+        }
+        // What the modpack decided in overrides.json is said so (unless its "showMarks" is off).
+        if (set && com.bestinpack.config.Overrides.get().showMarks) {
+            lines.add(Component.translatable("bestinpack.tooltip.set").withStyle(ChatFormatting.LIGHT_PURPLE));
         }
     }
 

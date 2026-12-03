@@ -93,6 +93,9 @@ public class BestInPackScreen extends Screen {
     private final Screen parent;
     private final Config config = Config.reload();
     private final Theme theme = Theme.of(config.style == null ? Config.Style.DARK : config.style);
+    /** What the modpack set in overrides.json is shown as such (its "showMarks"). */
+    private final boolean marks = com.bestinpack.config.Overrides.get().showMarks;
+    private boolean overrideProblemsShown;
     private final int rowH = theme.rowH();
     private Category category = config.rememberTab ? lastCategory : Category.FOOD;
     private Table table;
@@ -249,12 +252,14 @@ public class BestInPackScreen extends Screen {
         ImageButton gear = new ImageButton(this.width - 30, this.height - 26, 20, 20, GEAR,
                 btn -> {
                     config.save();
+                    com.bestinpack.config.Overrides.get(); // writes overrides.json when there is none
                     Gfx.openFolder(Config.dir());
                 }, Component.translatable("bestinpack.button.config"));
         //#else
         //$$ ImageButton gear = new ImageButton(this.width - 30, this.height - 26, 20, 20, 0, 0, 20, GEAR_TEXTURE, 20, 40,
         //$$         btn -> {
         //$$             config.save();
+        //$$             com.bestinpack.config.Overrides.get(); // writes overrides.json when there is none
         //$$             Gfx.openFolder(Config.dir());
         //$$         }, Component.translatable("bestinpack.button.config"));
         //#endif
@@ -262,6 +267,11 @@ public class BestInPackScreen extends Screen {
         this.addRenderableWidget(gear);
 
         loadTable();
+        int problems = com.bestinpack.config.Overrides.get().problems.size();
+        if (problems > 0 && !overrideProblemsShown) {
+            overrideProblemsShown = true;
+            setStatus(Component.translatable("bestinpack.status.overrides", problems).withStyle(ChatFormatting.RED), 10000);
+        }
         if (jumpItem != null) {
             // The row of the piece under the pointer; a piece that is not ranked itself shows its item's first row.
             if (!jumpTo(jumpItem, jumpPiece) && jumpPiece != null) jumpTo(jumpItem, null);
@@ -324,6 +334,7 @@ public class BestInPackScreen extends Screen {
         }
         lines.add(Component.translatable("bestinpack.help.green"));
         lines.add(Component.translatable("bestinpack.help.plus"));
+        if (marks && !com.bestinpack.config.Overrides.get().isEmpty()) lines.add(Component.translatable("bestinpack.help.mark"));
         MutableComponent t = Component.empty();
         for (int i = 0; i < lines.size(); i++) {
             if (i > 0) t.append("\n");
@@ -488,6 +499,18 @@ public class BestInPackScreen extends Screen {
             }
         }
         return out;
+    }
+
+    /** True while the list is ordered the way the tab or chip is ranked: its own column, best first. */
+    private boolean naturalOrder() {
+        if (table == null) return false;
+        int col = sortCol >= 0 && sortCol < table.columns.size() ? sortCol : table.defaultSort;
+        return col == table.sortFor(facet) && sortDesc == table.columns.get(col).descDefault();
+    }
+
+    /** True for a row the modpack placed on top of the ranking that is shown, while the list is in that order. */
+    private boolean placedByPack(Row r) {
+        return marks && r.pin(rankView()) != null && naturalOrder();
     }
 
     /** Key of the rank view the "#" column shows: the chip when one is selected, otherwise the whole tab. */
@@ -666,12 +689,20 @@ public class BestInPackScreen extends Screen {
         }
 
         int col = sortCol >= 0 && sortCol < table.columns.size() ? sortCol : table.defaultSort;
-        rows.sort(table.tableComparator(col, sortDesc));
+        java.util.Comparator<Row> order = table.tableComparator(col, sortDesc);
+        // "Best first" is the ranking itself: what the modpack placed on top (overrides.json) leads it.
+        boolean natural = naturalOrder();
+        String view = rankView();
+        if (natural) order = ItemIndex.pinsFirst(view).thenComparing(order);
+        rows.sort(order);
 
         // Identical stats sort next to each other (the comparator covers every column), so one pass collapses them.
         Group current = null;
         for (Row r : rows) {
-            if (config.collapseIdentical && current != null && current.head.sameStats(r)) {
+            boolean same = current != null && current.head.sameStats(r)
+                    && (!natural || java.util.Objects.equals(current.head.pin(view), r.pin(view)))
+                    && (!marks || current.head.changed() == r.changed());
+            if (config.collapseIdentical && same) {
                 current.others.add(r);
             } else {
                 current = new Group(r, new ArrayList<>());
@@ -1047,6 +1078,8 @@ public class BestInPackScreen extends Screen {
                     pendingTooltip = ordered(List.of(Component.translatable(hoveredGroup.others.isEmpty()
                             ? "bestinpack.tooltip.undiscovered" : "bestinpack.tooltip.undiscovered.many", hoveredGroup.size())));
                 }
+            } else if (cell != null && cell.kind() == Column.Kind.RANK && placedByPack(hoveredGroup.head)) {
+                pendingTooltip = ordered(List.of(Component.translatable("bestinpack.tooltip.placed").withStyle(ChatFormatting.LIGHT_PURPLE)));
             } else if (cell == null || cell.kind() == Column.Kind.ITEM || cell.kind() == Column.Kind.RANK) {
                 if (hoveredGroup.others.isEmpty()) {
                     pendingItemTooltip = hoveredGroup.head.stack;
@@ -1055,11 +1088,22 @@ public class BestInPackScreen extends Screen {
                 }
             } else if (cell.kind() == Column.Kind.NUMBER) {
                 int tableCol = table.columns.indexOf(cell);
-                if (hoveredGroup.head.hasValue(tableCol)) {
-                    double v = hoveredGroup.head.value(tableCol);
-                    if (!ItemIndex.fmtCompact(v, cell.decimals()).equals(ItemIndex.fmt(v, cell.decimals()))) {
-                        pendingTooltip = ordered(List.of(cell.label().copy().withStyle(ChatFormatting.GRAY),
-                                Component.literal(ItemIndex.fmtGrouped(v, cell.decimals()))));
+                Row head = hoveredGroup.head;
+                boolean set = marks && head.changed(tableCol);
+                if (head.hasValue(tableCol) || set) {
+                    double v = head.value(tableCol);
+                    boolean shortened = head.hasValue(tableCol) && !ItemIndex.fmtCompact(v, cell.decimals()).equals(ItemIndex.fmt(v, cell.decimals()));
+                    if (shortened || set) {
+                        List<Component> lines = new ArrayList<>();
+                        lines.add(cell.label().copy().withStyle(ChatFormatting.GRAY));
+                        if (shortened) lines.add(Component.literal(ItemIndex.fmtGrouped(v, cell.decimals())));
+                        if (set) {
+                            double game = head.game[tableCol];
+                            lines.add(Component.translatable("bestinpack.tooltip.set").withStyle(ChatFormatting.LIGHT_PURPLE));
+                            lines.add(Component.translatable("bestinpack.tooltip.game_value",
+                                    Double.isNaN(game) ? "–" : ItemIndex.fmt(game, cell.decimals())).withStyle(ChatFormatting.GRAY));
+                        }
+                        pendingTooltip = ordered(lines);
                     }
                 }
             } else if (cell.kind() == Column.Kind.TEXT || cell.kind() == Column.Kind.MOD) {
@@ -1201,6 +1245,7 @@ public class BestInPackScreen extends Screen {
                         : position == 1 ? theme.gold() : position == 2 ? theme.silver() : position == 3 ? theme.bronze() : theme.muted();
                 String s = "#" + position;
                 text(context, s, x + w - 3 - this.font.width(s), textY, color);
+                if (placedByPack(r)) context.fill(x, y + 2, x + 2, y + rowH - 2, theme.mark());
             } else if (!isKnown(g)) {
                 // undiscovered: no icon, no name
                 context.fill(x + 3, y + 2, x + 17, y + 16, 0x60000000);
@@ -1254,7 +1299,7 @@ public class BestInPackScreen extends Screen {
                         text(context, "–", x + w - 3 - this.font.width("–"), textY, theme.dim());
                     } else {
                         String s = ItemIndex.fmtCompact(r.value(tableCol), c.decimals());
-                        text(context, s, x + w - 3 - this.font.width(s), textY, theme.text());
+                        text(context, s, x + w - 3 - this.font.width(s), textY, marks && r.changed(tableCol) ? theme.mark() : theme.text());
                     }
                 }
                 case TEXT -> {
