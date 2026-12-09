@@ -3,7 +3,7 @@ import json, os, sys, urllib.request, hashlib, subprocess
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "mcjars")
 LIBS = os.path.join(OUT, "libs")
-VERSIONS = sys.argv[1:] or ["1.21","1.21.1","1.21.2","1.21.3","1.21.4","1.21.5","1.21.6","1.21.7","1.21.8","1.21.9","1.21.10","1.21.11","26.1","26.1.1","26.1.2","26.2","26.3"]
+VERSIONS = sys.argv[1:] or ["1.21","1.21.1","1.21.2","1.21.3","1.21.4","1.21.5","1.21.6","1.21.7","1.21.8","1.21.9","1.21.10","1.21.11","26.1","26.1.1","26.1.2","26.2","26.3","26.4"]
 def get(url, path):
     if os.path.exists(path) and os.path.getsize(path) > 0: return path
     os.makedirs(os.path.dirname(path), exist_ok=True)

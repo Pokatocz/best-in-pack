@@ -331,7 +331,7 @@ public final class SmokeTest {
             Object slot = inv instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?> acs
                     ? com.bestinpack.platform.Platform.get().hoveredSlot(acs) : "n/a";
             log("before key: screen=" + (inv == null ? "none" : inv.getClass().getSimpleName()) + " mouse="
-                    + (client.mouseHandler.xpos() / scale) + "," + (client.mouseHandler.ypos() / scale) + " gui=" + client.getWindow().getGuiScaledWidth()
+                    + (Keys.mouseX() / scale) + "," + (Keys.mouseY() / scale) + " gui=" + client.getWindow().getGuiScaledWidth()
                     + "x" + client.getWindow().getGuiScaledHeight() + " scale=" + scale + " hoveredSlot=" + slot);
             int key = BestInPackClient.openKey == null ? InputConstants.KEY_B : Keys.code(BestInPackClient.openKey.saveString());
             boolean used = inv != null && BestInPackClient.onScreenKey(inv, key, 0);
@@ -1441,7 +1441,7 @@ public final class SmokeTest {
     /** If the pointer landed somewhere else (window placement differs per windowing backend), nudge it by the error. */
     private static void fixHover(Minecraft client) {
         if (hoverX < 0) return;
-        int dx = (int) Math.round(hoverX - client.mouseHandler.xpos()), dy = (int) Math.round(hoverY - client.mouseHandler.ypos());
+        int dx = (int) Math.round(hoverX - Keys.mouseX()), dy = (int) Math.round(hoverY - Keys.mouseY());
         if (Math.abs(dx) <= 2 && Math.abs(dy) <= 2) return;
         log("pointer off by " + dx + "," + dy + " – correcting");
         try {

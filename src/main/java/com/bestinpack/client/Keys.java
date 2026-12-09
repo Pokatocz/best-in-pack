@@ -9,7 +9,9 @@ public final class Keys {
 
     /** True when the key mapping is bound to this key (GLFW key code / scan code). */
     public static boolean matches(KeyMapping key, int keyCode, int scanCode) {
-        //#if MC >= 1.21.9
+        //#if MC >= 26.4
+        //$$ return key.matches(new net.minecraft.client.input.KeyEvent(keyCode, scanCode, 0, false));
+        //#elif MC >= 1.21.9
         //$$ return key.matches(new net.minecraft.client.input.KeyEvent(keyCode, scanCode, 0));
         //#else
         return key.matches(keyCode, scanCode);
@@ -26,7 +28,9 @@ public final class Keys {
 
     /** The InputConstants key for a GLFW key code / scan code. */
     public static com.mojang.blaze3d.platform.InputConstants.Key key(int keyCode, int scanCode) {
-        //#if MC >= 1.21.9
+        //#if MC >= 26.4
+        //$$ return com.mojang.blaze3d.platform.InputConstants.getKey(new net.minecraft.client.input.KeyEvent(keyCode, scanCode, 0, false));
+        //#elif MC >= 1.21.9
         //$$ return com.mojang.blaze3d.platform.InputConstants.getKey(new net.minecraft.client.input.KeyEvent(keyCode, scanCode, 0));
         //#else
         return com.mojang.blaze3d.platform.InputConstants.getKey(keyCode, scanCode);
@@ -49,6 +53,25 @@ public final class Keys {
         //$$ org.lwjgl.glfw.GLFW.glfwSetCursorPos(Minecraft.getInstance().getWindow().handle(), x, y);
         //#else
         org.lwjgl.glfw.GLFW.glfwSetCursorPos(Minecraft.getInstance().getWindow().getWindow(), x, y);
+        //#endif
+    }
+
+    /** Mouse position in window pixels (26.4 keeps it private and hands out GUI coordinates). */
+    public static double mouseX() {
+        Minecraft mc = Minecraft.getInstance();
+        //#if MC >= 26.4
+        //$$ return mc.mouseHandler.getScaledXPos(mc.getWindow()) * mc.getWindow().getScreenWidth() / mc.getWindow().getGuiScaledWidth();
+        //#else
+        return mc.mouseHandler.xpos();
+        //#endif
+    }
+
+    public static double mouseY() {
+        Minecraft mc = Minecraft.getInstance();
+        //#if MC >= 26.4
+        //$$ return mc.mouseHandler.getScaledYPos(mc.getWindow()) * mc.getWindow().getScreenHeight() / mc.getWindow().getGuiScaledHeight();
+        //#else
+        return mc.mouseHandler.ypos();
         //#endif
     }
 

@@ -57,7 +57,12 @@ final class FabricPlatform implements Platform {
 
     @Override
     public Slot hoveredSlot(AbstractContainerScreen<?> screen) {
+        //#if MC >= 26.4
+        //$$ net.minecraft.client.gui.components.inventory.SlotWidget w = ((AbstractContainerScreenAccessor) screen).bestinpack$getHoveredSlotWidget();
+        //$$ return w == null ? null : w.slot();
+        //#else
         return ((AbstractContainerScreenAccessor) screen).bestinpack$getHoveredSlot();
+        //#endif
     }
 
     @Override

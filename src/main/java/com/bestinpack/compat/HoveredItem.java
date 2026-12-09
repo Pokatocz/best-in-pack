@@ -30,9 +30,25 @@ public final class HoveredItem {
     }
 
     private static java.lang.reflect.Field hoveredSlotField;
+    //#if MC >= 26.4
+    //$$ private static java.lang.reflect.Method hoveredSlotGetter;
+    //#endif
 
     /** The protected hoveredSlot field (Mojang names at runtime) – for loaders without a getter. */
     public static Slot hoveredSlotByField(AbstractContainerScreen<?> screen) {
+        //#if MC >= 26.4
+        //$$ // 26.4: slots are widgets, the hovered one comes from a protected getter
+        //$$ try {
+        //$$     if (hoveredSlotGetter == null) {
+        //$$         hoveredSlotGetter = AbstractContainerScreen.class.getDeclaredMethod("getHoveredSlot");
+        //$$         hoveredSlotGetter.setAccessible(true);
+        //$$     }
+        //$$     Object w = hoveredSlotGetter.invoke(screen);
+        //$$     return w instanceof net.minecraft.client.gui.components.inventory.SlotWidget sw ? sw.slot() : null;
+        //$$ } catch (ReflectiveOperationException e) {
+        //$$     return null;
+        //$$ }
+        //#else
         try {
             if (hoveredSlotField == null) {
                 hoveredSlotField = AbstractContainerScreen.class.getDeclaredField("hoveredSlot");
@@ -42,6 +58,7 @@ public final class HoveredItem {
         } catch (ReflectiveOperationException e) {
             return null;
         }
+        //#endif
     }
 
     /** True while the player is typing somewhere (chat, search boxes), so the open key must stay a letter. */

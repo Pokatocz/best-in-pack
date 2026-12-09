@@ -7,6 +7,8 @@
 - `"showMarks"` decides whether players see what the pack set (another colour, "Set by the modpack" in tooltips).
 - Without the file nothing changes.
 - Tested on every loader and game version (85 combinations).
+- Added on 2026-12-09: Fabric and NeoForge for Minecraft 26.4 (Forge for 26.4 is not out yet). JEI and REI have no
+  26.4 release yet, so clicking a row opens no recipe there until they do. The other 48 files are unchanged.
 
 ## 0.9.7 – your own gear
 - Armor, weapons and tools are ranked by the stats of the piece itself. Gear with stats of its own (Silent Gear,

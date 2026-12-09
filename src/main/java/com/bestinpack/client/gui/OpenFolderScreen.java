@@ -29,7 +29,11 @@ public final class OpenFolderScreen extends Screen {
     }
 
     @Override
-    //#if MC >= 1.20
+    //#if MC >= 26.4
+    //$$ public void render(GuiGraphics graphics) {
+    //$$     if (parent != null) graphics.extractWithoutMouse(() -> parent.render(graphics));
+    //$$ }
+    //#elif MC >= 1.20
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         if (parent != null) parent.render(graphics, -1, -1, delta);
     }

@@ -12,6 +12,9 @@ SWAPS = [
     ("MC >= 26.1", r"\bcontext\.drawCenteredString\(", "context.centeredText("),
     ("MC >= 26.1", r"\bcontext\.renderItem\(", "context.item("),
     ("MC >= 26.1", r"\bcontext\.renderItemDecorations\(", "context.itemDecorations("),
+    # 26.4: Mth.clamp is gone (every call here has min <= max, so Java's Math.clamp is the same).
+    ("MC >= 26.4", r"\bMth\.clamp\(", "Math.clamp("),
+    ("MC >= 26.4", r"!w\.visible\b", "!w.isVisible()", r"/SmokeTest\.java$"),
 
     # ---- 1.18 – 1.19.4 -------------------------------------------------------------------------------------------
     # Before 1.20 there is no GuiGraphics (screens draw through a PoseStack): the mod's own class of the same name,

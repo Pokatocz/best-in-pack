@@ -884,8 +884,14 @@ public class BestInPackScreen extends Screen {
                     }
                 }
                 context.disableScissor();
+                //#if MC >= 26.4
+                //$$ // the in-world separators became private in 26.4: the same textures by name
+                //$$ Gfx.blit(context, Ids.vanilla("textures/gui/inworld_header_separator.png"), left, top - 2, 0f, 0f, right - left, 2, 32, 2);
+                //$$ Gfx.blit(context, Ids.vanilla("textures/gui/inworld_footer_separator.png"), left, bottom, 0f, 0f, right - left, 2, 32, 2);
+                //#else
                 Gfx.blit(context, Screen.INWORLD_HEADER_SEPARATOR, left, top - 2, 0f, 0f, right - left, 2, 32, 2);
                 Gfx.blit(context, Screen.INWORLD_FOOTER_SEPARATOR, left, bottom, 0f, 0f, right - left, 2, 32, 2);
+                //#endif
                 //#else
                 //$$ // Before 1.20.5 lists were drawn over the dirt texture with black edges; a dark fill keeps it readable.
                 //$$ context.fill(left, top, right, bottom, 0xC0101010);
@@ -936,7 +942,12 @@ public class BestInPackScreen extends Screen {
     }
 
     @Override
-    //#if MC >= 1.20
+    //#if MC >= 26.4
+    //$$ public void render(GuiGraphics context) {
+    //$$     // 26.4: the mouse and the partial tick travel with the graphics
+    //$$     int mouseX = context.mouseX(), mouseY = context.mouseY();
+    //$$     float delta = context.partialTicks();
+    //#elif MC >= 1.20
     public void render(GuiGraphics context, int mouseX, int mouseY, float delta) {
     //#else
     //$$ public void render(com.mojang.blaze3d.vertex.PoseStack pose, int mouseX, int mouseY, float delta) {
@@ -952,7 +963,11 @@ public class BestInPackScreen extends Screen {
         //#if MC < 1.20.2
         //$$ this.renderBackground(context); // Screen.render only draws the background itself since 1.20.2
         //#endif
+        //#if MC >= 26.4
+        //$$ super.render(context);
+        //#else
         super.render(context, mouseX, mouseY, delta);
+        //#endif
 
         context.drawCenteredString(this.font, this.title, this.width / 2, 8, 0xFFFFFFFF);
 
@@ -1356,7 +1371,11 @@ public class BestInPackScreen extends Screen {
     //$$ }
     //$$
     //$$ public boolean keyForTest(int keyCode) {
+    //#if MC >= 26.4
+    //$$     return keyPressed(new net.minecraft.client.input.KeyEvent(keyCode, 0, 0, false));
+    //#else
     //$$     return keyPressed(new net.minecraft.client.input.KeyEvent(keyCode, 0, 0));
+    //#endif
     //$$ }
     //#else
     @Override
@@ -1539,8 +1558,12 @@ public class BestInPackScreen extends Screen {
     /** The row under the mouse right now, or null. */
     private Group groupUnderMouse() {
         if (this.minecraft == null) return null;
+        //#if MC >= 26.4
+        //$$ double mx = this.minecraft.mouseHandler.getScaledXPos(this.minecraft.getWindow()), my = this.minecraft.mouseHandler.getScaledYPos(this.minecraft.getWindow());
+        //#else
         double scale = this.minecraft.getWindow().getGuiScale();
         double mx = this.minecraft.mouseHandler.xpos() / scale, my = this.minecraft.mouseHandler.ypos() / scale;
+        //#endif
         if (mx < panelLeft() || mx >= panelRight() || my < listTop || my >= listEnd()) return null;
         int idx = (int) ((my - listTop + scroll) / rowH);
         return idx >= 0 && idx < visible.size() ? visible.get(idx) : null;

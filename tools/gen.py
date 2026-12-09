@@ -99,6 +99,10 @@ def generate(loader, era_name):
     if loader == "neoforge":
         parts = NEOFORGE[versions[0]].replace("-beta", "").split(".")
         subst["${neo_min}"] = ".".join(parts[:3] + ["0"]) if versions[0].startswith("26") else ".".join(parts[:2] + ["0"])
+        # The first NeoForge of a game version can be a beta (26.4.0.0-beta), and a beta sorts below its release:
+        # the range then starts at that beta.
+        if NEOFORGE[versions[0]].endswith("-beta") and subst["${neo_min}"] + "-beta" == NEOFORGE[versions[0]]:
+            subst["${neo_min}"] = NEOFORGE[versions[0]]
     if loader == "forge":
         majors = [int(FORGE[x].split(".")[0]) for x in versions if x in FORGE]
         subst["${forge_min}"] = str(min(majors))
@@ -261,7 +265,9 @@ tasks.withType(JavaCompile).configureEach { options.release = %(java)d; options.
 
 def write_fabric(out, mc, java, tc, api, deps, versions):
     obf = not mc.startswith("26")
-    plugin = "id 'fabric-loom' version '1.19.3'" if obf else "id 'net.fabricmc.fabric-loom' version '1.19.3'"
+    # Loom 1.19.3 cannot read the 26.4 version manifest ("3-mojang" library versions); 1.19.7 can
+    loom = "1.19.7" if pp.vnum(mc) >= pp.vnum("26.4") else "1.19.3"
+    plugin = ("id 'fabric-loom' version '%s'" if obf else "id 'net.fabricmc.fabric-loom' version '%s'") % loom
     mappings = "    mappings loom.officialMojangMappings()\n" if obf else ""
     impl = "modImplementation" if obf else "implementation"
     compile_only = "modCompileOnly" if obf else "compileOnly"

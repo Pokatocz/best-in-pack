@@ -52,7 +52,9 @@ public class BestInPackFabric implements ClientModInitializer {
             //#else
             ScreenKeyboardEvents.allowKeyPress(screen).register((s, keyCode, scanCode, modifiers) -> !BestInPackClient.onScreenKey(s, keyCode, scanCode));
             //#endif
-            //#if MC >= 26.1
+            //#if MC >= 26.4
+            //$$ ScreenEvents.beforeExtract(screen).register((s, graphics) -> BestInPackClient.onScreenRender(s));
+            //#elif MC >= 26.1
             //$$ ScreenEvents.beforeExtract(screen).register((s, graphics, mouseX, mouseY, delta) -> BestInPackClient.onScreenRender(s));
             //#else
             ScreenEvents.beforeRender(screen).register((s, graphics, mouseX, mouseY, delta) -> BestInPackClient.onScreenRender(s));

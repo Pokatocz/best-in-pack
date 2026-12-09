@@ -14,7 +14,9 @@ public final class Gfx {
 
     /** Draws a texture region (u/v/size in pixels of a texW × texH texture). */
     public static void blit(GuiGraphics g, Object texture, int x, int y, float u, float v, int w, int h, int texW, int texH) {
-        //#if MC >= 1.21.11
+        //#if MC >= 26.4
+        //$$ g.blit(net.minecraft.client.gui.GuiPipeline.TEXTURED, (net.minecraft.resources.Identifier) texture, x, y, u, v, w, h, texW, texH);
+        //#elif MC >= 1.21.11
         //$$ g.blit(net.minecraft.client.renderer.RenderPipelines.GUI_TEXTURED, (net.minecraft.resources.Identifier) texture, x, y, u, v, w, h, texW, texH);
         //#elif MC >= 1.21.6
         //$$ g.blit(net.minecraft.client.renderer.RenderPipelines.GUI_TEXTURED, (net.minecraft.resources.ResourceLocation) texture, x, y, u, v, w, h, texW, texH);
