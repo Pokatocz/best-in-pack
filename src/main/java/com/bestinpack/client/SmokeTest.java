@@ -249,6 +249,7 @@ public final class SmokeTest {
             screen.setSearchForTest("");
             int before = screen.shownColumnCountForTest();
             boolean focused = screen.clickDetailsForTest();
+            log("Details: on=" + screen.detailsForTest() + " columns " + before + " -> " + screen.shownColumnCountForTest() + " focused=" + screen.getFocused());
             check(screen.detailsForTest() && screen.shownColumnCountForTest() > before && !focused, "Details button");
             screen.clickDetailsForTest();
             screen.selectCategoryForTest(Category.ARMOR);

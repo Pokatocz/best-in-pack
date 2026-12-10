@@ -1364,6 +1364,8 @@ public class BestInPackScreen extends Screen {
     //$$
     //$$ /** Self-test: a click like the mouse would do it. */
     //$$ public boolean clickForTest(double x, double y, int button) {
+    //$$     // a real click makes the mouse the last input; widgets ignore the mouse after keyboard input
+    //$$     if (this.minecraft != null) this.minecraft.setLastInputType(net.minecraft.client.InputType.MOUSE);
     //$$     net.minecraft.client.input.MouseButtonEvent e = new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(button, 0));
     //$$     boolean r = mouseClicked(e, false);
     //$$     mouseReleased(e);

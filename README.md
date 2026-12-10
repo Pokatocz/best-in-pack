@@ -63,13 +63,12 @@ better. Best in Pack reads the real stats of every item in your game and puts th
 | 26.1 – 26.1.2 | `fabric-26.1-26.1.2` | `forge-26.1-26.1.2` | `neoforge-26.1-26.1.2` |
 | 26.2 | `fabric-26.2` | `forge-26.2` | `neoforge-26.2` |
 | 26.3 | `fabric-26.3` | `forge-26.3` | `neoforge-26.3` |
-| 26.4 | `fabric-26.4` | – ⁵ | `neoforge-26.4` |
+| 26.4 | `fabric-26.4` | `forge-26.4` | `neoforge-26.4` |
 
 ¹ Forge was never released for 1.21.2, so this file covers 1.21.3 and 1.21.4.
 ² NeoForge for 1.20.1 is a fork of Forge 47 and runs the Forge file.
 ³ Forge was never released for 1.20.5, so this file covers 1.20.6.
 ⁴ NeoForge did not exist before 1.20.1.
-⁵ Forge for 26.4 is not out yet.
 ⁵ Needs Forge 40.0.47 or newer on 1.18.2 and Forge 41.0.94 or newer on 1.19 (any Forge on the other versions).
 Fabric needs Fabric API. JEI, REI and EMI are optional. Before 1.20 not every viewer exists everywhere: Fabric 1.18
 and 1.18.1 only have REI, and EMI starts with 1.18.2 on Fabric and 1.19.2 on Forge.
