@@ -11,7 +11,8 @@
   its tool component alone is ranked in the hand (1.20.5 and newer).
 - Rows shown as one line always share one rank; pieces with equal numbers in another slot, type or tier are told
   apart.
-- Hiding or showing items in REI (and in JEI on 1.20.2 – 1.20.6) while playing updates the rankings.
+- Hiding or showing items in JEI or REI while playing updates the rankings (it did not with REI, and with JEI on
+  1.18 – 1.19.4).
 - **Have** follows what you pick up while the screen is open.
 - Worlds whose names differ only in capitals or spaces no longer share discoveries and the welcome message.
 - Servers on 26.3 and newer: no fuel rank in tooltips either – burn times cannot be read there.

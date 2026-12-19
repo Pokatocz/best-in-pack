@@ -36,6 +36,9 @@ public class JeiOldBridge implements IModPlugin, Viewer {
     private static Object itemType;
     /** JEI's list of what is hidden (JEI 9.4 and newer), else null. */
     private static Object visibility;
+    /** Kept here because JEI 12 and 13 only hold their listeners weakly: without this one it would be collected. */
+    private static Object visibilityListener;
+    private static Object editModeListener;
 
     @Override
     public ResourceLocation getPluginUid() {
@@ -61,18 +64,46 @@ public class JeiOldBridge implements IModPlugin, Viewer {
                 Class<?> listener = Class.forName(VISIBILITY + "$IListener");
                 Object proxy = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(), new Class<?>[]{listener}, (self, method, args) -> {
                     switch (method.getName()) {
-                        case "onIngredientVisibilityChanged" -> com.bestinpack.index.ItemIndex.markDirty();
                         case "hashCode" -> { return System.identityHashCode(self); }
                         case "equals" -> { return self == args[0]; }
                         case "toString" -> { return "Best in Pack visibility listener"; }
-                        default -> {}
+                        default -> {
+                            // onIngredientVisibilityChanged, and from JEI 11.6x on onIngredientsVisibilityChanged: a
+                            // proxy does not run the interface's default methods that would lead to the first one.
+                            if (method.getName().startsWith("onIngredient")) com.bestinpack.index.ItemIndex.markDirty();
+                        }
                     }
                     return null;
                 });
                 call(VISIBILITY, visibility, "registerListener", proxy);
+                visibilityListener = proxy;
             } catch (Throwable ignored) {
                 // an older JEI without visibility listeners: what is hidden while playing counts from the next join
             }
+        }
+        // JEI 12 and 13 (1.19.3, 1.19.4) lose their own link from the edit-mode list to the visibility list at the
+        // first garbage collection (it sits in a weak list), and tell nobody from then on. The edit-mode list itself
+        // can still be listened to, where its class offers that - its own, not part of JEI's public interfaces.
+        try {
+            Object edit = call(RUNTIME, jeiRuntime, "getEditModeConfig");
+            for (Method m : edit.getClass().getMethods()) {
+                if (!m.getName().equals("registerListener") || m.getParameterCount() != 1 || !m.getParameterTypes()[0].isInterface()) continue;
+                Class<?> type = m.getParameterTypes()[0];
+                Object proxy = java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (self, method, args) -> {
+                    switch (method.getName()) {
+                        case "hashCode" -> { return System.identityHashCode(self); }
+                        case "equals" -> { return self == args[0]; }
+                        case "toString" -> { return "Best in Pack edit mode listener"; }
+                        default -> com.bestinpack.index.ItemIndex.markDirty();
+                    }
+                    return null;
+                });
+                m.invoke(edit, proxy);
+                editModeListener = proxy;
+                break;
+            }
+        } catch (Throwable ignored) {
+            // this JEI has no such list or keeps it to itself: the visibility listener above is what there is
         }
     }
 

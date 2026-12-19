@@ -24,6 +24,8 @@ import net.minecraft.resources.ResourceLocation;
 @JeiPlugin
 public class JeiBridge implements IModPlugin, Viewer {
     private static IJeiRuntime runtime;
+    /** Kept here because some JEI versions only hold their listeners weakly: without this one it would be collected. */
+    private static Object visibilityListener;
 
     //#if MC >= 1.21.11
     //$$ @Override
@@ -45,12 +47,14 @@ public class JeiBridge implements IModPlugin, Viewer {
         com.bestinpack.index.ItemIndex.markDirty();
         //#if MC >= 1.21 || MC < 1.20.2
         try {
-            jeiRuntime.getJeiHelpers().getIngredientVisibility().registerListener(new mezz.jei.api.runtime.IIngredientVisibility.IListener() {
+            mezz.jei.api.runtime.IIngredientVisibility.IListener listener = new mezz.jei.api.runtime.IIngredientVisibility.IListener() {
                 @Override
                 public <V> void onIngredientVisibilityChanged(mezz.jei.api.ingredients.ITypedIngredient<V> ingredient, boolean visible) {
                     com.bestinpack.index.ItemIndex.markDirty();
                 }
-            });
+            };
+            jeiRuntime.getJeiHelpers().getIngredientVisibility().registerListener(listener);
+            visibilityListener = listener;
         } catch (Throwable ignored) {
             // older JEI without visibility listeners
         }
@@ -74,15 +78,18 @@ public class JeiBridge implements IModPlugin, Viewer {
         //$$         Class<?> listener = Class.forName("mezz.jei.api.runtime.IIngredientVisibility$IListener");
         //$$         Object proxy = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(), new Class<?>[]{listener}, (self, method, args) -> {
         //$$             switch (method.getName()) {
-        //$$                 case "onIngredientVisibilityChanged" -> com.bestinpack.index.ItemIndex.markDirty();
         //$$                 case "hashCode" -> { return System.identityHashCode(self); }
         //$$                 case "equals" -> { return self == args[0]; }
         //$$                 case "toString" -> { return "Best in Pack visibility listener"; }
-        //$$                 default -> {}
+        //$$                 default -> {
+        //$$                     // the one-ingredient and the many-ingredients form: a proxy runs no default methods
+        //$$                     if (method.getName().startsWith("onIngredient")) com.bestinpack.index.ItemIndex.markDirty();
+        //$$                 }
         //$$             }
         //$$             return null;
         //$$         });
         //$$         api.getMethod("registerListener", listener).invoke(visibility, proxy);
+        //$$         visibilityListener = proxy;
         //$$     } catch (Throwable ignored) {
         //$$         // a JEI without visibility listeners: what is hidden while playing counts from the next join
         //$$     }
