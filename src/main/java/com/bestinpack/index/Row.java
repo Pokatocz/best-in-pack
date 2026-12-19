@@ -113,12 +113,21 @@ public final class Row {
         return r == null ? 0 : r;
     }
 
+    /**
+     * A number as rows are compared by it: to six decimals, so that what float arithmetic leaves behind (10 and
+     * 10.0000005) is one value. Ranking, sorting, collapsing identical rows and matching a piece to its row all
+     * compare through this – rows that are shown as one line always share a place.
+     */
+    public static double q(double v) {
+        return Math.rint(v * 1e6) / 1e6 + 0.0; // "+ 0.0": no negative zero, which would sort below zero
+    }
+
     /** True when every stat column (numbers and texts) matches – used to collapse duplicate rows. */
     public boolean sameStats(Row o) {
         for (int i = 0; i < values.length; i++) {
             double a = values[i], b = o.values[i];
             if (Double.isNaN(a) != Double.isNaN(b)) return false;
-            if (!Double.isNaN(a) && a != b && Math.abs(a - b) > 1e-6) return false;
+            if (!Double.isNaN(a) && q(a) != q(b)) return false;
             if (!text(i).equals(o.text(i))) return false;
         }
         return true;

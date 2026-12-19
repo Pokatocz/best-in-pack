@@ -99,6 +99,12 @@ public final class ItemIndex {
      * ranked row has them, or null – by table and the hash of the stack's data.
      */
     private static final Map<Long, Row> MATCHES = lru(512);
+    /**
+     * Items the last build left out and has no row for: hidden in the config, by the recipe viewer or by the
+     * "hidden from recipe viewers" tag, not in the creative inventory, behind a disabled experiment. A stack of one
+     * of them is not ranked piece by piece either – what is hidden stays hidden in the player's hands too.
+     */
+    private static final java.util.Set<Item> LEFT_OUT = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     /** True while a piece is being placed: no rank lines go into the tooltip that is read for its notes. */
     private static boolean placing;
     /** True while a piece is placed for a tooltip: its own tooltip is not read (no notes). */
@@ -145,6 +151,7 @@ public final class ItemIndex {
         ROW_RANKS.clear();
         MATCHES.clear();
         GEAR_ROWS.clear();
+        LEFT_OUT.clear();
         pieceCtx = null;
         piecePlayer = null;
         dirty = true;
@@ -189,7 +196,7 @@ public final class ItemIndex {
         List<RankEntry> byItem = RANKS.get(stack.getItem());
         // Pieces are told apart on the game's own thread only – other mods may read tooltips from a worker thread
         // (search indexes), and what is remembered about pieces is not made for that.
-        if (!gearLike(stack) || !net.minecraft.client.Minecraft.getInstance().isSameThread()) return byItem == null ? List.of() : byItem;
+        if (!net.minecraft.client.Minecraft.getInstance().isSameThread() || !gearLike(stack)) return byItem == null ? List.of() : byItem;
         List<RankEntry> out = new ArrayList<>(4);
         if (byItem != null) for (RankEntry e : byItem) if (ITEM_GROUPS.contains(e.groupKey())) out.add(e);
         for (Category c : GEAR) {
@@ -230,7 +237,7 @@ public final class ItemIndex {
     public static Row pieceRow(Category category, ItemStack stack) {
         if (building || placing || stack.isEmpty()) return null;
         if (category != Category.ARMOR && category != Category.WEAPONS) return null;
-        if (!gearLike(stack) || !net.minecraft.client.Minecraft.getInstance().isSameThread()) return null;
+        if (!net.minecraft.client.Minecraft.getInstance().isSameThread() || !gearLike(stack)) return null;
         Row r = match(category, stack);
         if (r == null || !r.own || r.full) return r;
         // A tooltip does not need the notes of an own piece, the screen shows them: read once.
@@ -252,6 +259,7 @@ public final class ItemIndex {
     private static boolean gearLike(ItemStack stack) {
         if (stack.isEmpty()) return false;
         Item item = stack.getItem();
+        if (LEFT_OUT.contains(item)) return false;
         for (Category c : GEAR) {
             Map<Item, List<Row>> rows = GEAR_ROWS.get(c);
             if (rows != null && rows.containsKey(item)) return true;
@@ -300,14 +308,30 @@ public final class ItemIndex {
         return found;
     }
 
-    /** True when two rows of a table have the same numbers – the text columns (notes, bonuses) do not count. */
-    private static boolean sameNumbers(Table table, Row a, Row b) {
+    /**
+     * True when two rows of a table are the same piece by the numbers: every number column, the slot or type (the
+     * chips they are under) and the tier of a tool. Notes and bonuses do not count – they are not read for a tooltip.
+     * Numbers are compared the way rows are ranked and collapsed ({@link Row#q}).
+     */
+    static boolean sameNumbers(Table table, Row a, Row b) {
         for (int i = 0; i < table.columns.size(); i++) {
             if (table.columns.get(i).kind() != Column.Kind.NUMBER) continue;
             if (a.hasValue(i) != b.hasValue(i)) return false;
-            if (a.hasValue(i) && Double.compare(a.value(i), b.value(i)) != 0) return false;
+            if (a.hasValue(i) && Row.q(a.value(i)) != Row.q(b.value(i))) return false;
+        }
+        // Two pieces of one item with the same numbers in another slot, of another type or tier are two rows.
+        if (!a.facets.equals(b.facets)) return false;
+        if (table.category == Category.WEAPONS) {
+            if (!a.text(W_TIER).equals(b.text(W_TIER)) || a.hasValue(W_TIER) != b.hasValue(W_TIER)) return false;
+            if (a.hasValue(W_TIER) && Row.q(a.value(W_TIER)) != Row.q(b.value(W_TIER))) return false;
         }
         return true;
+    }
+
+    /** Self-test: {@link #sameNumbers} for two rows of a tab. */
+    public static boolean samePieceForTest(Category category, Row a, Row b) {
+        Table table = TABLES.get(category);
+        return table != null && sameNumbers(table, a, b);
     }
 
     /** One ranking of a table: all of it ("") or one chip, by one column. The group key names the tooltip line. */
@@ -437,6 +461,7 @@ public final class ItemIndex {
         ROW_RANKS.clear();
         MATCHES.clear();
         GEAR_ROWS.clear();
+        LEFT_OUT.clear();
         com.bestinpack.config.Config config = com.bestinpack.config.Config.get();
         builtHidden = config.hiddenSignature();
         overrides = com.bestinpack.config.Overrides.get();
@@ -465,7 +490,7 @@ public final class ItemIndex {
             if (item == Items.AIR) continue;
             //#if MC >= 1.19.3
             // Items behind a disabled experiment do not exist in this world.
-            if (world != null && !item.isEnabled(world.enabledFeatures())) continue;
+            if (world != null && !item.isEnabled(world.enabledFeatures())) { LEFT_OUT.add(item); continue; }
             //#endif
             ItemStack stack;
             try {
@@ -475,16 +500,16 @@ public final class ItemIndex {
             }
             if (stack == null || stack.isEmpty()) continue;
             //#if MC >= 1.18.2
-            if (stack.is(HIDDEN_FROM_VIEWERS)) continue;
+            if (stack.is(HIDDEN_FROM_VIEWERS)) { LEFT_OUT.add(item); continue; }
             //#endif
-            if (creative != null && !creative.contains(item)) { notInCreative++; continue; }
+            if (creative != null && !creative.contains(item)) { notInCreative++; LEFT_OUT.add(item); continue; }
 
             var key = BuiltInRegistries.ITEM.getKey(item);
             String id = key.toString();
             String modId = key.getNamespace();
             String modName = modDisplayName(modId);
-            if (config.isHidden(id, modId, modName)) continue;
-            if (viewerHiding && com.bestinpack.compat.RecipeViewers.isHidden(stack)) { hiddenByViewer++; continue; }
+            if (config.isHidden(id, modId, modName)) { LEFT_OUT.add(item); continue; }
+            if (viewerHiding && com.bestinpack.compat.RecipeViewers.isHidden(stack)) { hiddenByViewer++; LEFT_OUT.add(item); continue; }
             String name;
             try {
                 name = stack.getHoverName().getString();
@@ -524,6 +549,10 @@ public final class ItemIndex {
 
         fuelData = Platform.get().hasFuelData(world);
         builtWithWorld = world != null;
+        // Where burn times cannot be worked out (a server on 26.3 and newer: only the few constant ones can be read)
+        // the fuel tab is not shown. What is left would be a ranking of a fragment, so no tooltip gets a place in
+        // it either.
+        if (!fuelData) fuel.rows.clear();
 
         TABLES.put(Category.FOOD, food);
         TABLES.put(Category.ARMOR, armor);
@@ -535,6 +564,8 @@ public final class ItemIndex {
             Map<Item, List<Row>> byItem = new java.util.IdentityHashMap<>();
             for (Row r : (c == Category.ARMOR ? armor : weapons).rows) byItem.computeIfAbsent(r.item, k -> new ArrayList<>(1)).add(r);
             GEAR_ROWS.put(c, byItem);
+            // An item whose plain stack was left out but whose pieces are ranked (gear built from parts) is not left out.
+            LEFT_OUT.removeAll(byItem.keySet());
         }
 
         if (!overrides.isEmpty()) {
@@ -1142,7 +1173,10 @@ public final class ItemIndex {
             } catch (Throwable ignored) {}
         }
         if (!sawNeverDropping && sawAlwaysDropping) {
-            // Nothing is forbidden – the tool drops everything it can mine.
+            // Nothing is forbidden – the tool drops everything its rules name. Whether those name the ores and
+            // obsidian is another matter: a pickaxe-like tool with one rule for stone unlocks stone, not four levels.
+            Tier probed = probeTier(stack);
+            if (probed != null && probed.oreLevels < 4) return probed;
             return new Tier("Any", 4, 4);
         }
         // Last resort (no drop rules at all, or an unreadable one): probe what the tool actually harvests.
@@ -1277,6 +1311,8 @@ public final class ItemIndex {
                 if (change.relative() && !row.hasValue(col)) continue; // the game has no number to change
                 double v = change.apply(row.values[col]);
                 if (Double.isNaN(v)) continue;
+                // "-5" on a mining speed of 4: a speed, a time or a durability stops at 0.
+                if (v < 0 && com.bestinpack.config.Overrides.NOT_NEGATIVE.contains(table.columns.get(col).key())) v = 0;
                 row.values[col] = v;
                 fixed.add(col);
             }
@@ -1314,7 +1350,9 @@ public final class ItemIndex {
                 if (!fixed.contains(W_SCORE) && row.hasValue(W_SCORE) && (fixed.contains(W_MINING) || fixed.contains(W_DUR))) {
                     // The tool score is ore levels × √mining × log10(durability): the same with the new numbers.
                     double k = scoreDurability(row.values[W_DUR]) / scoreDurability(before[W_DUR]);
-                    if (before[W_MINING] > 0 && row.values[W_MINING] > 0) k *= Math.sqrt(row.values[W_MINING] / before[W_MINING]);
+                    double mining = row.values[W_MINING];
+                    if (!(mining > 0)) k = 0;   // a mining speed of 0: a score of 0, as the formula says
+                    else if (before[W_MINING] > 0) k *= Math.sqrt(mining / before[W_MINING]);
                     row.values[W_SCORE] = before[W_SCORE] * k;
                 }
             }

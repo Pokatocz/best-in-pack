@@ -262,18 +262,30 @@ public final class Config {
         List<String> out = new ArrayList<>();
         JsonElement e = json.get(key);
         if (e == null || e.isJsonNull()) return out;
-        try {
-            if (e.isJsonArray()) {
-                for (JsonElement x : e.getAsJsonArray()) {
-                    String v = x.getAsString().trim();
-                    if (!v.isEmpty()) out.add(v);
+        if (e.isJsonArray()) {
+            // Entry by entry: one bad entry (a null, a list inside the list) must not cost the good ones after it.
+            int bad = 0;
+            for (JsonElement x : e.getAsJsonArray()) {
+                if (x == null || !x.isJsonPrimitive()) {
+                    bad++;
+                    continue;
                 }
-            } else {
-                for (String v : e.getAsString().split(",")) if (!v.isBlank()) out.add(v.trim());
+                String v = x.getAsString().trim();
+                if (!v.isEmpty()) out.add(v);
+            }
+            if (bad > 0) {
+                BestInPack.LOGGER.warn("bestinpack.json: '{}' should be a list like [\"a\", \"b\"] – {} entries that are no text were skipped", key, bad);
+                LOAD_PROBLEMS.add("\"" + key + "\" has " + bad + (bad == 1 ? " entry that is" : " entries that are") + " no text");
+                warned = true;
             }
             return out;
-        } catch (Exception ignored) {}
+        }
+        if (e.isJsonPrimitive()) {
+            for (String v : e.getAsString().split(",")) if (!v.isBlank()) out.add(v.trim());
+            return out;
+        }
         BestInPack.LOGGER.warn("bestinpack.json: '{}' should be a list like [\"a\", \"b\"], found {} – using []", key, e);
+        LOAD_PROBLEMS.add("\"" + key + "\" should be a list like [\"a\", \"b\"]");
         warned = true;
         return out;
     }
@@ -282,11 +294,8 @@ public final class Config {
     private static String readKey(JsonObject json, String key, String def) {
         JsonElement e = json.get(key);
         if (e == null || e.isJsonNull()) return def;
-        String raw = "";
-        try {
-            raw = e.getAsString();
-        } catch (Exception ignored) {}
-        String name = normalizeKey(raw);
+        // Only text can name a key: a list or an object here is a mistake, not "no key" (which is "none").
+        String name = e.isJsonPrimitive() ? normalizeKey(e.getAsString()) : null;
         if (name != null) return name;
         BestInPack.LOGGER.warn("bestinpack.json: '{}' is not a key name like \"key.keyboard.n\" or \"N\", found {} – using {}", key, e, def);
         LOAD_PROBLEMS.add("\"" + key + "\" should be a key like \"key.keyboard.n\" or \"N\"");
@@ -443,6 +452,15 @@ public final class Config {
         } catch (IOException e) {
             BestInPack.LOGGER.warn("Could not write {}", readme, e);
         }
+    }
+
+    /**
+     * Makes sure the settings file is there to be edited, without writing over one that is: what was changed in it
+     * since it was read (while the screen is open) is the newest there is.
+     */
+    public void ensureFile() {
+        if (Files.exists(path())) writeReadme();
+        else save();
     }
 
     public void save() {

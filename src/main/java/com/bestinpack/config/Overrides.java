@@ -54,6 +54,10 @@ public final class Overrides {
             "score", "damage", "speed", "dps", "mining",
             "burn_time", "smelts", "smelts_stack");
 
+    /** Columns that have no meaning below zero: a speed, a time, a durability. */
+    public static final Set<String> NOT_NEGATIVE = Set.of("eat_time", "durability", "enchantability", "speed", "mining",
+            "burn_time", "smelts", "smelts_stack");
+
     /** Other words an author may use for a ranking. */
     private static final Map<String, String> GROUP_ALIASES = Map.ofEntries(
             Map.entry("foods", "food"), Map.entry("fuel", "fuels"),
@@ -226,6 +230,11 @@ public final class Overrides {
                     problem("\"" + key + "\" of " + id + " should be a number like 20, or a change like \"+5\", \"x1.5\" or \"+20%\", found " + col.getValue());
                     continue;
                 }
+                // A set or multiplied value below zero; what "-5" leaves of a small number stops at 0 when it is applied.
+                if (change.op() != '+' && change.amount() < 0 && NOT_NEGATIVE.contains(key)) {
+                    problem("\"" + key + "\" of " + id + " cannot be below 0, found " + col.getValue());
+                    continue;
+                }
                 values.computeIfAbsent(id, k -> new LinkedHashMap<>()).put(key, change);
             }
         }
@@ -273,10 +282,18 @@ public final class Overrides {
                 continue;
             }
             List<String> ids = new ArrayList<>();
-            try {
-                if (list.getValue().isJsonArray()) for (JsonElement x : list.getValue().getAsJsonArray()) ids.add(x.getAsString());
-                else ids.add(list.getValue().getAsString());
-            } catch (Exception ex) {
+            JsonElement value = list.getValue();
+            if (value != null && value.isJsonArray()) {
+                // Entry by entry: one that is no text (a null, a list) is named and the ids around it still count.
+                int bad = 0;
+                for (JsonElement x : value.getAsJsonArray()) {
+                    if (x != null && x.isJsonPrimitive()) ids.add(x.getAsString());
+                    else bad++;
+                }
+                if (bad > 0) problem("\"" + group + "\" in \"top\" has " + bad + (bad == 1 ? " entry that is" : " entries that are") + " no item id");
+            } else if (value != null && value.isJsonPrimitive()) {
+                ids.add(value.getAsString());
+            } else {
                 problem("\"" + group + "\" in \"top\" should be a list of item ids like [\"mod:best_item\", \"mod:second_item\"]");
                 continue;
             }

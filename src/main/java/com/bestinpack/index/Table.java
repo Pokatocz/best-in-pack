@@ -134,13 +134,14 @@ public final class Table {
             case ITEM -> cmp = Comparator.comparing((Row r) -> r.nameLower);
             case MOD -> cmp = Comparator.comparing((Row r) -> r.modName.toLowerCase(Locale.ROOT));
             case NUMBER -> {
-                Comparator<Row> v = Comparator.comparingDouble((Row r) -> r.hasValue(col) ? r.value(col) : 0);
+                // Row.q: the precision rows are collapsed with, so rows that are one line never differ in place.
+                Comparator<Row> v = Comparator.comparingDouble((Row r) -> r.hasValue(col) ? Row.q(r.value(col)) : 0);
                 return present.thenComparing(descending ? v.reversed() : v);
             }
             case TEXT -> {
                 Comparator<Row> v = (a, b) -> {
                     if (a.hasValue(col) && b.hasValue(col)) {
-                        int d = Double.compare(a.value(col), b.value(col));
+                        int d = Double.compare(Row.q(a.value(col)), Row.q(b.value(col)));
                         if (d != 0) return d;
                     }
                     return a.text(col).compareToIgnoreCase(b.text(col));

@@ -48,10 +48,19 @@
 //$$         return context() != null;
 //$$     }
 //$$
+//$$     /** Lets go of the world of the single-player game that was left: it must not stay in memory behind this. */
+//$$     public static void forget() {
+//$$         context = null;
+//$$         contextLevel = null;
+//$$     }
+//$$
 //$$     private static LootContext context() {
 //$$         Minecraft client = Minecraft.getInstance();
 //$$         ServerLevel level = client.getSingleplayerServer() != null ? client.getSingleplayerServer().overworld() : null;
-//$$         if (level == null) return null;
+//$$         if (level == null) {
+//$$             forget();
+//$$             return null;
+//$$         }
 //$$         if (context == null || contextLevel != level) {
 //$$             // The same parameters a furnace uses (BaseContainerBlockEntity.getLootContext).
 //$$             FurnaceBlockEntity furnace = new FurnaceBlockEntity(BlockPos.ZERO, Blocks.FURNACE.defaultBlockState());

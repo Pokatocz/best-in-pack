@@ -63,6 +63,7 @@ public final class SmokeTest {
                 case 4 -> {
                     if (!piecesDone) pieces(client);
                     else if (!overridesDone) overrides(client);
+                    else if (!edgesDone) edges(client);
                     else finish(client);
                 }
                 case 5 -> survival(client);
@@ -739,12 +740,14 @@ public final class SmokeTest {
             if (emiPressed > 0 && ticks == emiPressed + 40) {
                 ItemIndex.ensureBuilt(client.level, client.player);
                 check(RecipeViewers.isHidden(sword), "a stack hidden in EMI counts as hidden");
-                check(ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty(), "a stack hidden in EMI leaves the rankings");
+                check(ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty() && ItemIndex.ranksFor(sword).isEmpty() && rowOf(sword) == null,
+                        "a stack hidden in EMI leaves the rankings, also as the piece in the player's hand");
                 emiSetHidden(sword, false);
             }
             if (emiPressed > 0 && ticks == emiPressed + 60) {
                 ItemIndex.ensureBuilt(client.level, client.player);
-                check(!RecipeViewers.isHidden(sword) && !ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty(), "shown again in EMI, it is ranked again");
+                check(!RecipeViewers.isHidden(sword) && !ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty() && !ItemIndex.ranksFor(sword).isEmpty(),
+                        "shown again in EMI, it is ranked again");
             }
         } catch (Throwable t) {
             log("EMI panel test failed: " + t);
@@ -1371,6 +1374,262 @@ public final class SmokeTest {
         }
         check(com.bestinpack.config.Overrides.get().isEmpty() && rankIn(new ItemStack(Items.GOLDEN_SWORD), "weapons") > 4,
                 "with the file back, the rankings are the game's again (golden sword #" + rankIn(new ItemStack(Items.GOLDEN_SWORD), "weapons") + ")");
+    }
+
+    // ------------------------------------------------------------------ edges: what a walk through the screen does not meet
+
+    private static boolean edgesDone;
+    private static int edgeTick;
+
+    private static com.google.gson.JsonObject jsonOf(Path file) throws java.io.IOException {
+        com.google.gson.stream.JsonReader reader = new com.google.gson.stream.JsonReader(new java.io.StringReader(Files.readString(file)));
+        reader.setLenient(true);
+        return com.google.gson.JsonParser.parseReader(reader).getAsJsonObject();
+    }
+
+    /**
+     * Hidden items in the player's hands, settings files with mistakes in them, the gear button and a file edited
+     * meanwhile, numbers a rounding apart, pieces with the same numbers in another slot, tools whose rules only
+     * allow, and a mining speed of 0.
+     */
+    private static void edges(Minecraft client) {
+        edgeTick++;
+        if (client.level == null || client.player == null) {
+            edgesDone = true;
+            ticks = 0;
+            return;
+        }
+        if (edgeTick == 1) {
+            Screens.set(null);
+            edgesHidden(client);
+            edgesNumbers(client);
+            edgesConfig(client);
+            edgesOverrides(client);
+            System.gc();
+            log("inventory screens still remembered after a GC: " + BestInPackClient.buttonsRemembered());
+            //#if MC >= 1.20.5
+            // A pickaxe whose only rule allows stone, and one whose only rule allows everything a pickaxe mines.
+            var server = client.getSingleplayerServer();
+            if (server != null) server.execute(() -> {
+                serverCommand(server, "give @a minecraft:wooden_pickaxe[tool={rules:[{blocks:\"minecraft:stone\",speed:6.0,correct_for_drops:true}]}]");
+                serverCommand(server, "give @a minecraft:wooden_pickaxe[tool={rules:[{blocks:\"#minecraft:mineable/pickaxe\",speed:7.0,correct_for_drops:true}]}]");
+            });
+            //#endif
+        }
+        if (edgeTick >= 40) {
+            //#if MC >= 1.20.5
+            try {
+                com.bestinpack.index.Table weapons = ItemIndex.get(Category.WEAPONS, client.level, client.player);
+                int tierCol = weapons.indexOf("tier"), miningCol = weapons.indexOf("mining"), scoreCol = weapons.indexOf("score");
+                com.bestinpack.index.Row stoneOnly = null, everything = null;
+                var inv = client.player.getInventory();
+                for (int i = 0; i < inv.getContainerSize(); i++) {
+                    ItemStack s = inv.getItem(i);
+                    if (s.isEmpty() || s.getItem() != Items.WOODEN_PICKAXE) continue;
+                    com.bestinpack.index.Row r = ItemIndex.pieceRow(Category.WEAPONS, s);
+                    if (r == null || !r.own) continue;
+                    if (near(r.value(miningCol), 6)) stoneOnly = r;
+                    else if (near(r.value(miningCol), 7)) everything = r;
+                }
+                check(stoneOnly != null && everything != null, "the two pickaxes with rules of their own were given and read");
+                if (stoneOnly != null && everything != null) {
+                    check(stoneOnly.text(tierCol).equals("Wood"), "a pickaxe whose only rule allows stone unlocks stone, not everything (tier "
+                            + stoneOnly.text(tierCol) + ", score " + stoneOnly.value(scoreCol) + ")");
+                    check(everything.text(tierCol).equals("Any") && everything.value(scoreCol) > stoneOnly.value(scoreCol) * 3,
+                            "a pickaxe whose only rule allows all a pickaxe mines unlocks everything (tier " + everything.text(tierCol)
+                                    + ", score " + everything.value(scoreCol) + ")");
+                }
+            } catch (Throwable t) {
+                BestInPack.LOGGER.error("SMOKE: tool rules test", t);
+                check(false, "tool rules test ran (" + t + ")");
+            }
+            //#endif
+            edgesDone = true;
+            ticks = 0;
+        }
+    }
+
+    /** What the config hides stays hidden as the piece in the player's hands: no place, no row of its own. */
+    private static void edgesHidden(Minecraft client) {
+        Config cfg = Config.get();
+        List<String> before = cfg.hiddenItems;
+        try {
+            ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
+            ItemIndex.ensureBuilt(client.level, client.player);
+            check(!ItemIndex.ranksFor(sword).isEmpty() && rowOf(sword) != null, "before hiding: a diamond sword in the hand is ranked");
+            cfg.hiddenItems = new ArrayList<>(List.of("minecraft:diamond_sword"));
+            ItemIndex.ensureBuilt(client.level, client.player);
+            check(ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty() && ItemIndex.ranksFor(sword).isEmpty() && rowOf(sword) == null,
+                    "a diamond sword in hiddenItems has no place in the hand either " + ItemIndex.ranksFor(sword));
+            if (boosted != null) {
+                check(ItemIndex.ranksFor(boosted).isEmpty() && rowOf(boosted) == null,
+                        "nor does a hidden sword with a bonus of its own become a row of its own " + ItemIndex.ranksFor(boosted));
+            }
+            ItemStack worn = sword.copy();
+            worn.setDamageValue(9);
+            check(ItemIndex.ranksFor(worn).isEmpty(), "nor a worn one");
+            check(!ItemIndex.ranksFor(new ItemStack(Items.IRON_SWORD)).isEmpty(), "the swords that are not hidden keep their places");
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: hidden pieces test", t);
+            check(false, "hidden pieces test ran (" + t + ")");
+        } finally {
+            cfg.hiddenItems = before;
+            ItemIndex.ensureBuilt(client.level, client.player);
+        }
+        check(!ItemIndex.ranksFor(new ItemStack(Items.DIAMOND_SWORD)).isEmpty(), "no longer hidden, the diamond sword is ranked again");
+    }
+
+    /** Rows a rounding apart are one line and one place; pieces with the same numbers in another slot or tier are two. */
+    private static void edgesNumbers(Minecraft client) {
+        try {
+            com.bestinpack.index.Table food = ItemIndex.get(Category.FOOD, client.level, client.player);
+            int total = food.indexOf("total");
+            ItemStack apple = new ItemStack(Items.APPLE);
+            com.bestinpack.index.Row a = new com.bestinpack.index.Row(apple, "minecraft:apple", "minecraft", "Minecraft", "A", food.columns.size());
+            com.bestinpack.index.Row b = new com.bestinpack.index.Row(apple, "minecraft:apple", "minecraft", "Minecraft", "B", food.columns.size());
+            com.bestinpack.index.Row c = new com.bestinpack.index.Row(apple, "minecraft:apple", "minecraft", "Minecraft", "C", food.columns.size());
+            a.values[total] = 10;
+            b.values[total] = 10.0000005;
+            c.values[total] = 10.00001;
+            java.util.Comparator<com.bestinpack.index.Row> rank = food.statsComparator(total, true);
+            check(a.sameStats(b) && rank.compare(a, b) == 0, "two foods a rounding apart (10 and 10.0000005) are one line and share a place");
+            check(!a.sameStats(c) && rank.compare(a, c) != 0, "two foods that differ (10 and 10.00001) are two lines and two places");
+            a.values[total] = -0.0;
+            b.values[total] = 0.0;
+            check(a.sameStats(b) && rank.compare(a, b) == 0, "0 and -0 are one value");
+
+            com.bestinpack.index.Table weapons = ItemIndex.get(Category.WEAPONS, client.level, client.player);
+            int tier = weapons.indexOf("tier"), mining = weapons.indexOf("mining");
+            ItemStack pick = new ItemStack(Items.IRON_PICKAXE);
+            com.bestinpack.index.Row p = new com.bestinpack.index.Row(pick, "minecraft:iron_pickaxe", "minecraft", "Minecraft", "P", weapons.columns.size());
+            com.bestinpack.index.Row q = new com.bestinpack.index.Row(pick, "minecraft:iron_pickaxe", "minecraft", "Minecraft", "Q", weapons.columns.size());
+            p.values[mining] = 6;
+            q.values[mining] = 6.0000004;
+            p.setFacet("Pickaxes");
+            q.setFacet("Pickaxes");
+            p.texts[tier] = "Iron";
+            q.texts[tier] = "Iron";
+            p.values[tier] = 2;
+            q.values[tier] = 2;
+            check(ItemIndex.samePieceForTest(Category.WEAPONS, p, q), "a piece with the numbers, type and tier of a row is that row");
+            q.texts[tier] = "Diamond";
+            q.values[tier] = 3;
+            check(!ItemIndex.samePieceForTest(Category.WEAPONS, p, q), "the same numbers with another tier are another piece");
+            q.texts[tier] = "Iron";
+            q.values[tier] = 2;
+            q.setFacet("Axes", "Weapons");
+            check(!ItemIndex.samePieceForTest(Category.WEAPONS, p, q), "the same numbers under another type are another piece");
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: numbers test", t);
+            check(false, "numbers test ran (" + t + ")");
+        }
+    }
+
+    /**
+     * bestinpack.json with mistakes in it: a null inside hiddenItems costs only itself, an object as openKey is a
+     * mistake and not "no key". And the gear button leaves a file alone that was edited while the screen was open.
+     */
+    private static void edgesConfig(Minecraft client) {
+        Path file = Config.path();
+        String original = null;
+        try {
+            original = Files.readString(file);
+            String defaultKey = new Config().openKey;
+            com.google.gson.JsonObject json = jsonOf(file);
+            com.google.gson.JsonArray hidden = new com.google.gson.JsonArray();
+            hidden.add("minecraft:barrier");
+            hidden.add(com.google.gson.JsonNull.INSTANCE);
+            hidden.add("minecraft:bedrock");
+            hidden.add(new com.google.gson.JsonArray());
+            hidden.add("minecraft:command_block");
+            json.add("hiddenItems", hidden);
+            json.add("openKey", new com.google.gson.JsonObject());
+            Files.writeString(file, json.toString());
+            Config c = Config.reload();
+            check(c.hiddenItems.equals(List.of("minecraft:barrier", "minecraft:bedrock", "minecraft:command_block")),
+                    "a null and a list inside hiddenItems cost only themselves " + c.hiddenItems);
+            check(defaultKey.equals(c.openKey), "an object as openKey is a mistake, the key stays the default (" + c.openKey + ")");
+            check(c.problems.size() == 2, "both mistakes are named " + c.problems);
+            com.google.gson.JsonObject saved = jsonOf(file);
+            check(saved.get("hiddenItems").getAsJsonArray().size() == 3 && saved.get("openKey").getAsString().equals(defaultKey),
+                    "the file is written back with the good entries kept " + saved.get("hiddenItems"));
+
+            // The gear button: the screen read the file, the file is edited, the button must not write the old one back.
+            Files.writeString(file, original);
+            BestInPackScreen screen = new BestInPackScreen(null);
+            com.google.gson.JsonObject edited = jsonOf(file);
+            int x = edited.get("inventoryButtonX").getAsInt() + 7;
+            edited.addProperty("inventoryButtonX", x);
+            Files.writeString(file, edited.toString());
+            screen.prepareConfigFolder();
+            check(jsonOf(file).get("inventoryButtonX").getAsInt() == x, "the gear button leaves a settings file alone that was edited while the screen was open");
+            Files.delete(file);
+            screen.prepareConfigFolder();
+            check(Files.exists(file), "the gear button writes the settings file when there is none");
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: config edges test", t);
+            check(false, "config edges test ran (" + t + ")");
+        } finally {
+            try {
+                if (original != null) Files.writeString(file, original);
+            } catch (Exception e) {
+                log("could not put bestinpack.json back: " + e);
+            }
+            Config.reload();
+            ItemIndex.ensureBuilt(client.level, client.player);
+        }
+    }
+
+    /** overrides.json: a mining speed of 0 is a score of 0, a speed below 0 is a mistake, a null in a list costs only itself. */
+    private static void edgesOverrides(Minecraft client) {
+        Path file = com.bestinpack.config.Overrides.path();
+        String original = null;
+        try {
+            Config.reload();
+            ItemIndex.ensureBuilt(client.level, client.player);
+            original = Files.exists(file) ? Files.readString(file) : null;
+            double stoneMining = cell(client, Category.WEAPONS, Items.STONE_PICKAXE, "mining");
+            double goldMining = cell(client, Category.WEAPONS, Items.GOLDEN_PICKAXE, "mining");
+            check(cell(client, Category.WEAPONS, Items.WOODEN_PICKAXE, "score") > 0 && stoneMining > 0, "before: pickaxes have a mining speed and a score");
+            Files.writeString(file, String.join("\n",
+                    "{",
+                    "  \"values\": {",
+                    "    \"minecraft:wooden_pickaxe\": { \"mining\": 0 },",
+                    "    \"minecraft:stone_pickaxe\": { \"mining\": -3 },",
+                    "    \"minecraft:iron_pickaxe\": { \"mining\": \"-1000\" },",
+                    "    \"minecraft:golden_pickaxe\": { \"mining\": \"x-2\" }",
+                    "  },",
+                    "  \"top\": {",
+                    "    \"weapons\": [\"minecraft:golden_sword\", null, \"minecraft:wooden_axe\"]",
+                    "  }",
+                    "}"));
+            Config.reload();
+            com.bestinpack.config.Overrides o = com.bestinpack.config.Overrides.get();
+            check(o.problems.size() == 3, "a speed set below 0, one multiplied below 0 and a null in a list are named: " + o.problems);
+            ItemIndex.ensureBuilt(client.level, client.player);
+            check(near(cell(client, Category.WEAPONS, Items.WOODEN_PICKAXE, "mining"), 0) && near(cell(client, Category.WEAPONS, Items.WOODEN_PICKAXE, "score"), 0),
+                    "a mining speed of 0 is a tool score of 0 (" + cell(client, Category.WEAPONS, Items.WOODEN_PICKAXE, "score") + ")");
+            check(near(cell(client, Category.WEAPONS, Items.STONE_PICKAXE, "mining"), stoneMining) && near(cell(client, Category.WEAPONS, Items.GOLDEN_PICKAXE, "mining"), goldMining),
+                    "the speeds below 0 changed nothing");
+            check(near(cell(client, Category.WEAPONS, Items.IRON_PICKAXE, "mining"), 0) && near(cell(client, Category.WEAPONS, Items.IRON_PICKAXE, "score"), 0),
+                    "\"-1000\" on a mining speed stops at 0, and so does the score");
+            check(rankIn(new ItemStack(Items.WOODEN_PICKAXE), "pickaxes") > rankIn(new ItemStack(Items.STONE_PICKAXE), "pickaxes"),
+                    "the pickaxe with a score of 0 ranks below the stone pickaxe");
+            check(rankIn(new ItemStack(Items.GOLDEN_SWORD), "weapons") == 1 && rankIn(new ItemStack(Items.WOODEN_AXE), "weapons") == 2,
+                    "the ids around a null in \"top\" still lead the ranking");
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: overrides edges test", t);
+            check(false, "overrides edges test ran (" + t + ")");
+        } finally {
+            try {
+                if (original != null) Files.writeString(file, original);
+                else Files.deleteIfExists(file);
+            } catch (Exception e) {
+                log("could not put overrides.json back: " + e);
+            }
+            Config.reload();
+            ItemIndex.ensureBuilt(client.level, client.player);
+        }
     }
 
     private static void finish(Minecraft client) {

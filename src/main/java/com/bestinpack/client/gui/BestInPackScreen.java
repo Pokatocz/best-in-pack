@@ -251,15 +251,13 @@ public class BestInPackScreen extends Screen {
         //#if MC >= 1.20.2
         ImageButton gear = new ImageButton(this.width - 30, this.height - 26, 20, 20, GEAR,
                 btn -> {
-                    config.save();
-                    com.bestinpack.config.Overrides.get(); // writes overrides.json when there is none
+                    prepareConfigFolder();
                     Gfx.openFolder(Config.dir());
                 }, Component.translatable("bestinpack.button.config"));
         //#else
         //$$ ImageButton gear = new ImageButton(this.width - 30, this.height - 26, 20, 20, 0, 0, 20, GEAR_TEXTURE, 20, 40,
         //$$         btn -> {
-        //$$             config.save();
-        //$$             com.bestinpack.config.Overrides.get(); // writes overrides.json when there is none
+        //$$             prepareConfigFolder();
         //$$             Gfx.openFolder(Config.dir());
         //$$         }, Component.translatable("bestinpack.button.config"));
         //#endif
@@ -443,6 +441,15 @@ public class BestInPackScreen extends Screen {
         updateChipStates();
         layoutColumns();
         applyFilter();
+    }
+
+    /**
+     * What the gear button does before it opens the folder: both files are there to be edited. Files that exist are
+     * left as they are – they may have been edited since this screen read them.
+     */
+    public void prepareConfigFolder() {
+        config.ensureFile();
+        com.bestinpack.config.Overrides.get(); // writes overrides.json when there is none
     }
 
     private void collectHave(Minecraft client) {

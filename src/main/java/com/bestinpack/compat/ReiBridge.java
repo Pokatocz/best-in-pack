@@ -9,33 +9,55 @@ import net.minecraft.world.item.ItemStack;
 
 /** Roughly Enough Items click-through. Loaded by name only when REI is installed. */
 public final class ReiBridge implements Viewer {
+    /** The items REI lists, as last read; null before the first look. */
     private static java.util.Set<net.minecraft.world.item.Item> visible;
-    private static int visibleSize = -1;
 
     @Override
     public String name() {
         return "REI";
     }
 
+    /**
+     * Asked before every look at the rankings (and at the start of a build), so this is also where a change in REI
+     * is noticed: the player hid or showed something since the rankings were built – they are built again. The list
+     * is compared by the items in it, not by its length: hiding one item and showing another keeps the length.
+     */
     @Override
     public boolean ready() {
         try {
-            return me.shedaniel.rei.api.client.registry.entry.EntryRegistry.getInstance().getPreFilteredList() != null;
+            java.util.List<EntryStack<?>> list = me.shedaniel.rei.api.client.registry.entry.EntryRegistry.getInstance().getPreFilteredList();
+            if (list == null || list.isEmpty()) return false; // REI has not filled its list yet: nothing is known
+            java.util.Set<net.minecraft.world.item.Item> before = visible;
+            if (read(list) && before != null) com.bestinpack.index.ItemIndex.markDirty();
+            return true;
         } catch (Throwable t) {
             return false;
         }
     }
 
+    /** Reads the items REI lists now; true when they are not the ones read before. */
+    private static boolean read(java.util.List<EntryStack<?>> list) {
+        java.util.Set<net.minecraft.world.item.Item> set = new java.util.HashSet<>();
+        try {
+            for (EntryStack<?> e : new java.util.ArrayList<>(list)) {
+                if (e != null && e.getValue() instanceof ItemStack s) set.add(s.getItem());
+            }
+        } catch (RuntimeException e) {
+            return false; // REI is filtering its list right now: keep what was read, the next look reads again
+        }
+        boolean changed = !set.equals(visible);
+        visible = set;
+        return changed;
+    }
+
     /** True when REI's filtered list does not contain the item (hidden by the pack or the player). */
     @Override
     public boolean isHidden(ItemStack stack) {
-        java.util.List<EntryStack<?>> list = me.shedaniel.rei.api.client.registry.entry.EntryRegistry.getInstance().getPreFilteredList();
-        if (list == null) return false;
-        if (visible == null || visibleSize != list.size()) {
-            java.util.Set<net.minecraft.world.item.Item> set = new java.util.HashSet<>();
-            for (EntryStack<?> e : list) if (e.getValue() instanceof ItemStack s) set.add(s.getItem());
-            visible = set;
-            visibleSize = list.size();
+        if (visible == null) {
+            java.util.List<EntryStack<?>> list = me.shedaniel.rei.api.client.registry.entry.EntryRegistry.getInstance().getPreFilteredList();
+            if (list == null || list.isEmpty()) return false;
+            read(list);
+            if (visible == null) return false;
         }
         return !visible.contains(stack.getItem());
     }

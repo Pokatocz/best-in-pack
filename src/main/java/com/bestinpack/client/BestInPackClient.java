@@ -104,6 +104,9 @@ public final class BestInPackClient {
 
     public static void onLeave() {
         ItemIndex.clear();
+        //#if MC >= 26.3
+        //$$ com.bestinpack.index.Fuel.forget(); // the furnace context holds the world that is being left
+        //#endif
         buildCountdown = -1;
         Discovery.onDisconnect();
     }
@@ -133,7 +136,7 @@ public final class BestInPackClient {
                 .bounds(left + 176 - 28 + dx, top - 22 + dy, 28, 20).build();
         button.setTooltip(Tooltip.create(Component.translatable("bestinpack.button.inventory.tooltip")));
         addWidget.accept(button);
-        BUTTONS.put(inv, button);
+        BUTTONS.put(inv, new java.lang.ref.WeakReference<>(button));
     }
 
     /**
@@ -142,7 +145,7 @@ public final class BestInPackClient {
      */
     public static void onScreenRender(Screen screen) {
         if (!(screen instanceof InventoryScreen inv)) return;
-        Button button = BUTTONS.get(inv);
+        Button button = buttonOf(inv);
         if (button == null) return;
         int dx = Config.get().inventoryButtonX;
         for (GuiEventListener w : screen.children()) {
@@ -178,10 +181,20 @@ public final class BestInPackClient {
         }
     }
 
-    /** The BiP button of each open inventory screen (weak: screens come and go). */
-    private static final java.util.Map<Screen, Button> BUTTONS = new java.util.WeakHashMap<>();
+    /**
+     * The BiP button of each open inventory screen. Weak on both sides: screens come and go, and a button knows its
+     * screen (the click handler), so a map that held the button would hold every inventory screen ever opened.
+     * The screen itself keeps its button alive for as long as it shows it.
+     */
+    private static final java.util.Map<Screen, java.lang.ref.WeakReference<Button>> BUTTONS = new java.util.WeakHashMap<>();
 
-    public static AbstractWidget buttonOf(Screen screen) {
-        return BUTTONS.get(screen);
+    public static Button buttonOf(Screen screen) {
+        java.lang.ref.WeakReference<Button> ref = BUTTONS.get(screen);
+        return ref == null ? null : ref.get();
+    }
+
+    /** Self-test: how many inventory screens are still remembered. */
+    public static int buttonsRemembered() {
+        return BUTTONS.size();
     }
 }
