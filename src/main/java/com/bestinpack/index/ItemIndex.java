@@ -266,6 +266,8 @@ public final class ItemIndex {
         }
         if (stack.isDamageableItem()) return true;
         //#if MC >= 1.20.5
+        // Numbers of its own: attributes, or what it mines (a stick a pack made into a pickaxe has no attributes).
+        if (!java.util.Objects.equals(stack.get(DataComponents.TOOL), item.components().get(DataComponents.TOOL))) return true;
         return !java.util.Objects.equals(stack.get(DataComponents.ATTRIBUTE_MODIFIERS), item.components().get(DataComponents.ATTRIBUTE_MODIFIERS));
         //#else
         //$$ return stack.hasTag() && stack.getTag().contains("AttributeModifiers");
@@ -281,6 +283,12 @@ public final class ItemIndex {
         if (table == null) return null;
         long key = matchKey(category, stack);
         if (MATCHES.containsKey(key)) return MATCHES.get(key);
+        // What the recipe viewer hides as this very stack - one variant of an item whose other variants are ranked -
+        // is not ranked in the player's hands either.
+        if (builtWithViewer && com.bestinpack.compat.RecipeViewers.isHidden(stack)) {
+            MATCHES.put(key, null);
+            return null;
+        }
         Map<Item, List<Row>> byItem = GEAR_ROWS.get(category);
         List<Row> ranked = byItem == null ? null : byItem.get(stack.getItem());
         Row mine = bare(category, one(stack), false);
@@ -321,6 +329,8 @@ public final class ItemIndex {
         }
         // Two pieces of one item with the same numbers in another slot, of another type or tier are two rows.
         if (!a.facets.equals(b.facets)) return false;
+        int kind = table.facetColumn() == null ? -1 : table.indexOf(table.facetColumn());
+        if (kind >= 0 && !a.text(kind).equals(b.text(kind))) return false; // "Sword" and "Weapon" share a chip
         if (table.category == Category.WEAPONS) {
             if (!a.text(W_TIER).equals(b.text(W_TIER)) || a.hasValue(W_TIER) != b.hasValue(W_TIER)) return false;
             if (a.hasValue(W_TIER) && Row.q(a.value(W_TIER)) != Row.q(b.value(W_TIER))) return false;
@@ -1176,11 +1186,28 @@ public final class ItemIndex {
             // Nothing is forbidden – the tool drops everything its rules name. Whether those name the ores and
             // obsidian is another matter: a pickaxe-like tool with one rule for stone unlocks stone, not four levels.
             Tier probed = probeTier(stack);
-            if (probed != null && probed.oreLevels < 4) return probed;
-            return new Tier("Any", 4, 4);
+            if (probed != null) return probed.oreLevels < 4 ? probed : new Tier("Any", 4, 4);
+            // No pickaxe. An axe, a shovel or a hoe that drops what its kind mines is as good as any; one whose rules
+            // name a block or two (a stick that digs dirt) has no tier to speak of.
+            return dropsAKind(stack) ? new Tier("Any", 4, 4) : null;
         }
         // Last resort (no drop rules at all, or an unreadable one): probe what the tool actually harvests.
         return probeTier(stack);
+    }
+
+    /** True for a tool that drops two unrelated blocks of what axes mine, of what shovels mine or of what hoes mine. */
+    private static boolean dropsAKind(ItemStack stack) {
+        try {
+            return (drops(stack, Blocks.OAK_LOG) && drops(stack, Blocks.CRAFTING_TABLE))
+                    || (drops(stack, Blocks.DIRT) && drops(stack, Blocks.SNOW_BLOCK))
+                    || (drops(stack, Blocks.HAY_BLOCK) && drops(stack, Blocks.SPONGE));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean drops(ItemStack stack, Block block) {
+        return stack.isCorrectToolForDrops(block.defaultBlockState());
     }
     //#endif
 

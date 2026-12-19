@@ -144,7 +144,7 @@ public final class Overrides {
             BestInPack.LOGGER.warn("Could not read {}", p, e);
             return o;
         }
-        o.signature = text.length() + ":" + text.hashCode();
+        o.signature = text; // the text itself: a length and a hash can be the same for two files
         JsonObject json;
         try {
             JsonReader reader = new JsonReader(new StringReader(text));

@@ -1043,6 +1043,19 @@ public final class SmokeTest {
         }
     }
 
+    /** A command whose answer (or what went wrong) goes to the log. */
+    private static void serverCommandLogged(net.minecraft.server.MinecraftServer server, String command) {
+        try {
+            //#if MC >= 1.19
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command);
+            //#else
+            //$$ server.getCommands().performCommand(server.createCommandSourceStack(), command);
+            //#endif
+        } catch (Throwable t) {
+            log("command failed: " + command + " - " + t);
+        }
+    }
+
     /** The row of a piece in the weapon table, or else in the armor table. */
     private static com.bestinpack.index.Row rowOf(ItemStack s) {
         com.bestinpack.index.Row w = ItemIndex.pieceRow(Category.WEAPONS, s);
@@ -1401,51 +1414,246 @@ public final class SmokeTest {
         }
         if (edgeTick == 1) {
             Screens.set(null);
+            // The creative-inventory test closed its screen without closing its menu. With that menu still current
+            // the client files what the server puts into the main inventory (not the hotbar) under the menu's slots.
+            if (client.player.containerMenu != client.player.inventoryMenu) client.player.closeContainer();
             edgesHidden(client);
             edgesNumbers(client);
             edgesConfig(client);
             edgesOverrides(client);
             System.gc();
             log("inventory screens still remembered after a GC: " + BestInPackClient.buttonsRemembered());
-            //#if MC >= 1.20.5
-            // A pickaxe whose only rule allows stone, and one whose only rule allows everything a pickaxe mines.
+            log("free inventory slots before the tools are given: " + freeSlots(client));
             var server = client.getSingleplayerServer();
             if (server != null) server.execute(() -> {
-                serverCommand(server, "give @a minecraft:wooden_pickaxe[tool={rules:[{blocks:\"minecraft:stone\",speed:6.0,correct_for_drops:true}]}]");
-                serverCommand(server, "give @a minecraft:wooden_pickaxe[tool={rules:[{blocks:\"#minecraft:mineable/pickaxe\",speed:7.0,correct_for_drops:true}]}]");
+                //#if MC >= 1.20.5
+                // Tools whose rules only allow: a stick for stone, a pickaxe for all a pickaxe mines, a stick for dirt
+                // and a stick for all a shovel mines.
+                serverCommandLogged(server, "give @a minecraft:stick[tool={rules:[{blocks:\"minecraft:stone\",speed:6.0,correct_for_drops:true}]}]");
+                serverCommandLogged(server, "give @a minecraft:wooden_pickaxe[tool={rules:[{blocks:\"#minecraft:mineable/pickaxe\",speed:7.0,correct_for_drops:true}]}]");
+                serverCommandLogged(server, "give @a minecraft:stick[tool={rules:[{blocks:\"minecraft:dirt\",speed:5.0,correct_for_drops:true}]}]");
+                serverCommandLogged(server, "give @a minecraft:stick[tool={rules:[{blocks:\"#minecraft:mineable/shovel\",speed:5.5,correct_for_drops:true}]}]");
+                //#endif
+                // onlyDiscovered masks in survival only.
+                server.getPlayerList().getPlayers().forEach(p -> p.setGameMode(net.minecraft.world.level.GameType.SURVIVAL));
             });
-            //#endif
         }
-        if (edgeTick >= 40) {
+        // The gives and the game mode come from the server thread: wait for them instead of counting on a tick.
+        if (edgeStage == 0 && edgeTick > 1) {
+            boolean arrived = !client.player.isCreative();
             //#if MC >= 1.20.5
+            arrived &= count(client, Items.STICK) >= 3 && count(client, Items.WOODEN_PICKAXE) >= 1;
+            //#endif
+            if (!arrived && edgeTick < 600) return;
+            log("the server's answer took " + edgeTick + " ticks");
+            if (!arrived) dumpInventories(client);
+            //#if MC >= 1.20.5
+            edgesTools(client);
+            //#endif
+            edgesDiscovery(client);
+            jeiHid = false;
+            jeiSword = new ItemStack(Items.IRON_SWORD);
             try {
-                com.bestinpack.index.Table weapons = ItemIndex.get(Category.WEAPONS, client.level, client.player);
-                int tierCol = weapons.indexOf("tier"), miningCol = weapons.indexOf("mining"), scoreCol = weapons.indexOf("score");
-                com.bestinpack.index.Row stoneOnly = null, everything = null;
-                var inv = client.player.getInventory();
-                for (int i = 0; i < inv.getContainerSize(); i++) {
-                    ItemStack s = inv.getItem(i);
-                    if (s.isEmpty() || s.getItem() != Items.WOODEN_PICKAXE) continue;
-                    com.bestinpack.index.Row r = ItemIndex.pieceRow(Category.WEAPONS, s);
-                    if (r == null || !r.own) continue;
-                    if (near(r.value(miningCol), 6)) stoneOnly = r;
-                    else if (near(r.value(miningCol), 7)) everything = r;
-                }
-                check(stoneOnly != null && everything != null, "the two pickaxes with rules of their own were given and read");
-                if (stoneOnly != null && everything != null) {
-                    check(stoneOnly.text(tierCol).equals("Wood"), "a pickaxe whose only rule allows stone unlocks stone, not everything (tier "
-                            + stoneOnly.text(tierCol) + ", score " + stoneOnly.value(scoreCol) + ")");
-                    check(everything.text(tierCol).equals("Any") && everything.value(scoreCol) > stoneOnly.value(scoreCol) * 3,
-                            "a pickaxe whose only rule allows all a pickaxe mines unlocks everything (tier " + everything.text(tierCol)
-                                    + ", score " + everything.value(scoreCol) + ")");
+                if ("JEI".equals(RecipeViewers.available()) && RecipeViewers.hidingReady() && !ItemIndex.ranksFor(jeiSword).isEmpty()) {
+                    RecipeViewers.setHiddenForTest(jeiSword, true);
+                    jeiHid = true;
                 }
             } catch (Throwable t) {
-                BestInPack.LOGGER.error("SMOKE: tool rules test", t);
-                check(false, "tool rules test ran (" + t + ")");
+                log("could not hide a stack in JEI: " + t);
             }
-            //#endif
+            haveScreen = new BestInPackScreen(null);
+            Screens.set(haveScreen);
+            edgeStage = 1;
+            edgeMark = edgeTick;
+            return;
+        }
+        if (edgeStage == 1 && edgeTick == edgeMark + 20) {
+            // JEI told that the iron sword is hidden now: the rankings follow without a new join.
+            if (jeiHid) {
+                ItemIndex.ensureBuilt(client.level, client.player);
+                if (!RecipeViewers.isHidden(jeiSword)) {
+                    log("note: this JEI cannot tell what is hidden - the live hiding checks are skipped");
+                    jeiHid = false;
+                    RecipeViewers.setHiddenForTest(jeiSword, false);
+                } else {
+                    check(ItemIndex.ranksFor(Items.IRON_SWORD).isEmpty() && ItemIndex.ranksFor(jeiSword).isEmpty() && rowOf(jeiSword) == null,
+                            "an item hidden in JEI while playing leaves the rankings, also as the piece in the hand");
+                    RecipeViewers.setHiddenForTest(jeiSword, false);
+                }
+            }
+            // "Have" follows what is picked up while the screen is open.
+            if (Screens.current() == haveScreen) {
+                haveScreen.selectCategoryForTest(Category.FOOD);
+                haveScreen.setHaveForTest(true);
+                haveBefore = haveScreen.visibleRowCountForTest();
+                var server = client.getSingleplayerServer();
+                if (server != null) server.execute(() -> serverCommandLogged(server, "give @a minecraft:rabbit_stew"));
+            } else {
+                haveBefore = -1;
+                check(false, "the rankings screen stayed open for the \"Have\" test");
+            }
+            edgeStage = 2;
+            edgeMark = edgeTick;
+            return;
+        }
+        if (edgeStage == 2) {
+            // The stew is in the inventory, and the screen has looked at the inventory since (it does every 10 ticks).
+            if (stewTick == 0 && count(client, Items.RABBIT_STEW) > 0) stewTick = edgeTick;
+            boolean done = (stewTick > 0 && edgeTick >= stewTick + 25 && edgeTick >= edgeMark + 40) || edgeTick >= edgeMark + 600;
+            if (!done) return;
+            if (jeiHid) {
+                ItemIndex.ensureBuilt(client.level, client.player);
+                check(!RecipeViewers.isHidden(jeiSword) && !ItemIndex.ranksFor(jeiSword).isEmpty(), "shown again in JEI, it is ranked again");
+            }
+            if (haveBefore >= 0) {
+                int now = haveScreen.visibleRowCountForTest();
+                check(now == haveBefore + 1, "\"Have\" lists a food picked up while the screen is open (" + haveBefore + " -> " + now
+                        + " rows, the stew came after " + (stewTick == 0 ? "never" : (stewTick - edgeMark) + " ticks") + ")");
+            }
+            Screens.set(null);
+            var server = client.getSingleplayerServer();
+            if (server != null) server.execute(() -> server.getPlayerList().getPlayers().forEach(p -> p.setGameMode(net.minecraft.world.level.GameType.CREATIVE)));
             edgesDone = true;
             ticks = 0;
+        }
+    }
+
+    private static int edgeStage, edgeMark, stewTick;
+
+    /** What the client and the server hold as the player's inventory, for a test that waited in vain. */
+    private static void dumpInventories(Minecraft client) {
+        StringBuilder sb = new StringBuilder();
+        var inv = client.player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            if (!inv.getItem(i).isEmpty()) sb.append(i).append('=').append(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(inv.getItem(i).getItem()).getPath()).append(' ');
+        }
+        log("client inventory (creative " + client.player.isCreative() + ", alive " + client.player.isAlive() + ", menu " + client.player.containerMenu.getClass().getSimpleName()
+                + ", screen " + (Screens.current() == null ? "none" : Screens.current().getClass().getSimpleName()) + "): " + sb);
+        var server = client.getSingleplayerServer();
+        if (server != null) server.execute(() -> server.getPlayerList().getPlayers().forEach(p -> {
+            StringBuilder s2 = new StringBuilder();
+            var si = p.getInventory();
+            for (int i = 0; i < si.getContainerSize(); i++) {
+                if (!si.getItem(i).isEmpty()) s2.append(i).append('=').append(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(si.getItem(i).getItem()).getPath()).append(' ');
+            }
+            log("server inventory (alive " + p.isAlive() + ", menu " + p.containerMenu.getClass().getSimpleName() + "): " + s2);
+        }));
+    }
+
+    private static int count(Minecraft client, net.minecraft.world.item.Item item) {
+        int n = 0;
+        var inv = client.player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) if (inv.getItem(i).getItem() == item) n++;
+        return n;
+    }
+
+    private static int freeSlots(Minecraft client) {
+        int free = 0;
+        var inv = client.player.getInventory();
+        for (int i = 0; i < 36 && i < inv.getContainerSize(); i++) if (inv.getItem(i).isEmpty()) free++;
+        return free;
+    }
+
+    private static ItemStack jeiSword;
+    private static boolean jeiHid;
+    private static BestInPackScreen haveScreen;
+    private static int haveBefore = -1;
+
+    //#if MC >= 1.20.5
+    /** Tools whose rules only allow: their tier is what they really harvest, and a stick with such rules is a tool. */
+    private static void edgesTools(Minecraft client) {
+        try {
+            com.bestinpack.index.Table weapons = ItemIndex.get(Category.WEAPONS, client.level, client.player);
+            int tierCol = weapons.indexOf("tier"), miningCol = weapons.indexOf("mining"), scoreCol = weapons.indexOf("score"), typeCol = weapons.indexOf("type");
+            com.bestinpack.index.Row stoneOnly = null, everything = null, dirtOnly = null, shovel = null;
+            var inv = client.player.getInventory();
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                ItemStack s = inv.getItem(i);
+                if (s.isEmpty() || (s.getItem() != Items.WOODEN_PICKAXE && s.getItem() != Items.STICK)) continue;
+                com.bestinpack.index.Row r = ItemIndex.pieceRow(Category.WEAPONS, s);
+                if (r == null || !r.own) continue;
+                if (near(r.value(miningCol), 6)) stoneOnly = r;
+                else if (near(r.value(miningCol), 7)) everything = r;
+                else if (near(r.value(miningCol), 5)) dirtOnly = r;
+                else if (near(r.value(miningCol), 5.5)) shovel = r;
+            }
+            int sticks = 0, picks = 0;
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                if (inv.getItem(i).getItem() == Items.STICK) sticks++;
+                if (inv.getItem(i).getItem() == Items.WOODEN_PICKAXE) picks++;
+            }
+            log("tools test: " + sticks + " stacks of sticks and " + picks + " wooden pickaxes in the inventory, " + freeSlots(client) + " free slots");
+            check(stoneOnly != null && everything != null && dirtOnly != null && shovel != null,
+                    "the four tools with rules of their own were given and read - a stick with a tool component is a tool");
+            if (stoneOnly != null && everything != null) {
+                check(stoneOnly.text(typeCol).equals("Pickaxe") && stoneOnly.text(tierCol).equals("Wood"),
+                        "a stick whose only rule allows stone is a pickaxe that unlocks stone, not everything (tier "
+                                + stoneOnly.text(tierCol) + ", score " + stoneOnly.value(scoreCol) + ")");
+                check(everything.text(tierCol).equals("Any"), "a pickaxe whose only rule allows all a pickaxe mines unlocks everything (tier "
+                        + everything.text(tierCol) + ", score " + everything.value(scoreCol) + ")");
+            }
+            if (dirtOnly != null && shovel != null) {
+                check(dirtOnly.text(typeCol).equals("Shovel") && dirtOnly.text(tierCol).isEmpty() && !dirtOnly.hasValue(tierCol),
+                        "a stick whose only rule allows dirt is a shovel without a tier (tier \"" + dirtOnly.text(tierCol) + "\", score " + dirtOnly.value(scoreCol) + ")");
+                check(shovel.text(tierCol).equals("Any") && shovel.value(scoreCol) > dirtOnly.value(scoreCol) * 3,
+                        "a stick whose only rule allows all a shovel mines is as good as any (tier " + shovel.text(tierCol) + ", score " + shovel.value(scoreCol) + ")");
+            }
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: tool rules test", t);
+            check(false, "tool rules test ran (" + t + ")");
+        }
+    }
+    //#endif
+
+    /**
+     * onlyDiscovered: an item the player never had is a "???" row; its place is not told in a tooltip, and the open
+     * key over it does not point at its row. Read from the file, as the screen reads the settings when it opens.
+     */
+    private static void edgesDiscovery(Minecraft client) {
+        check("world_test_a".equals(Discovery.keyOf("world_test_a")) && "server_mc.example.net".equals(Discovery.keyOf("server_mc.example.net")),
+                "a world or server whose name is plain keeps its key");
+        check(!Discovery.keyOf("world_Test A").equals(Discovery.keyOf("world_Test_A")) && Discovery.keyOf("world_Test A").startsWith("world_test_a-")
+                        && !Discovery.keyOf("world_Test A").equals(Discovery.keyOf("world_test_a")),
+                "\"Test A\", \"Test_A\" and \"test_a\" are three worlds (" + Discovery.keyOf("world_Test A") + ", " + Discovery.keyOf("world_Test_A") + ")");
+        Path file = Config.path();
+        String original = null;
+        try {
+            original = Files.readString(file);
+            com.google.gson.JsonObject json = jsonOf(file);
+            json.addProperty("onlyDiscovered", true);
+            json.addProperty("tooltipRank", "ALWAYS");
+            Files.writeString(file, json.toString());
+            Config.reload();
+            ItemIndex.ensureBuilt(client.level, client.player);
+            if (!Discovery.active()) {
+                check(false, "onlyDiscovered masks in survival (the player is " + (client.player.isCreative() ? "still in creative" : "not in creative") + ")");
+                return;
+            }
+            Discovery.addForTest(Items.DIAMOND_SWORD);
+            net.minecraft.world.item.Item unknown = null;
+            for (com.bestinpack.index.Row r : ItemIndex.get(Category.WEAPONS, client.level, client.player).rows) {
+                if (!r.variant && !Discovery.isKnown(r.item) && !ItemIndex.ranksFor(r.stack).isEmpty()) { unknown = r.item; break; }
+            }
+            check(unknown != null, "a ranked weapon the player never had: " + unknown);
+            if (unknown == null) return;
+            List<Component> lines = new ArrayList<>();
+            BestInPackClient.onTooltip(new ItemStack(unknown), lines);
+            check(lines.isEmpty(), "onlyDiscovered: no place in the tooltip of an item the player never had");
+            BestInPackClient.onTooltip(new ItemStack(Items.DIAMOND_SWORD), lines);
+            check(!lines.isEmpty(), "onlyDiscovered: a discovered item shows its place");
+            check(!BestInPackScreen.openAt(null, new ItemStack(unknown)).jumpsForTest(), "onlyDiscovered: the open key over an item never had does not point at its row");
+            check(BestInPackScreen.openAt(null, new ItemStack(Items.DIAMOND_SWORD)).jumpsForTest(), "onlyDiscovered: over a discovered item it does");
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: discovery test", t);
+            check(false, "discovery test ran (" + t + ")");
+        } finally {
+            try {
+                if (original != null) Files.writeString(file, original);
+            } catch (Exception e) {
+                log("could not put bestinpack.json back: " + e);
+            }
+            Config.reload();
+            ItemIndex.ensureBuilt(client.level, client.player);
         }
     }
 
@@ -1497,6 +1705,10 @@ public final class SmokeTest {
             a.values[total] = -0.0;
             b.values[total] = 0.0;
             check(a.sameStats(b) && rank.compare(a, b) == 0, "0 and -0 are one value");
+            a.values[total] = 2e302;
+            b.values[total] = 3e302;
+            check(!a.sameStats(b) && rank.compare(a, b) != 0 && com.bestinpack.index.Row.q(Double.POSITIVE_INFINITY) == Double.POSITIVE_INFINITY,
+                    "huge numbers stay themselves (2e302 and 3e302 are two values)");
 
             com.bestinpack.index.Table weapons = ItemIndex.get(Category.WEAPONS, client.level, client.player);
             int tier = weapons.indexOf("tier"), mining = weapons.indexOf("mining");
@@ -1519,6 +1731,14 @@ public final class SmokeTest {
             q.values[tier] = 2;
             q.setFacet("Axes", "Weapons");
             check(!ItemIndex.samePieceForTest(Category.WEAPONS, p, q), "the same numbers under another type are another piece");
+            int type = weapons.indexOf("type");
+            p.setFacet("Weapons");
+            q.setFacet("Weapons");
+            p.texts[type] = "Sword";
+            q.texts[type] = "Weapon";
+            check(!ItemIndex.samePieceForTest(Category.WEAPONS, p, q), "a \"Sword\" and a \"Weapon\" with the same numbers are two pieces");
+            q.texts[type] = "Sword";
+            check(ItemIndex.samePieceForTest(Category.WEAPONS, p, q), "two swords with the same numbers are one");
         } catch (Throwable t) {
             BestInPack.LOGGER.error("SMOKE: numbers test", t);
             check(false, "numbers test ran (" + t + ")");

@@ -163,6 +163,9 @@ public final class BestInPackClient {
         Config.TooltipRank mode = Config.get().tooltipRank;
         if (mode == Config.TooltipRank.OFF) return;
         if (mode == Config.TooltipRank.SHIFT && !Keys.shiftDown()) return;
+        // onlyDiscovered: an item the player never had is "???" in the rankings; its place is not told here either
+        // (in a recipe viewer, a chest or a trade), or the row could be found by it.
+        if (Discovery.active() && !Discovery.isKnown(stack.getItem())) return;
         // Only reads the finished index – a tooltip never triggers the (slow) build itself.
         List<ItemIndex.RankEntry> ranks = ItemIndex.ranksFor(stack);
         Config cfg = Config.get();

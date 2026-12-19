@@ -2,13 +2,18 @@
 
 ## 0.9.9 – fixes
 - Minecraft 26.4.1: one file per loader for 26.4 and 26.4.1 (Forge 67 and 68).
-- An item hidden in the config or by JEI, REI or EMI no longer gets a rank or a row of its own when you hold it.
+- Hidden items (config, JEI, REI, EMI) no longer get a rank or a row of their own when you hold them.
+- `onlyDiscovered`: the tooltip and the open key no longer give away the place of an item you never had.
 - The gear button no longer writes over a `bestinpack.json` that was edited while the screen was open.
 - One bad entry in `hiddenItems`, `hiddenMods` or a `"top"` list costs only that entry; a wrong `openKey` keeps B.
 - `overrides.json`: a mining speed of 0 gives a tool score of 0; speeds, times and durability cannot go below 0.
-- A tool whose rules allow only some blocks gets the tier of what it really mines, not "Any".
-- Rows shown as one line always share one rank; pieces with equal numbers in another slot or tier are told apart.
-- REI: hiding or showing items updates the rankings.
+- A tool whose rules allow only some blocks gets the tier of what it really mines. An item a pack made a tool by
+  its tool component alone is ranked in the hand (1.20.5 and newer).
+- Rows shown as one line always share one rank; pieces with equal numbers in another slot, type or tier are told
+  apart.
+- Hiding or showing items in REI (and in JEI on 1.20.2 – 1.20.6) while playing updates the rankings.
+- **Have** follows what you pick up while the screen is open.
+- Worlds whose names differ only in capitals or spaces no longer share discoveries and the welcome message.
 - Servers on 26.3 and newer: no fuel rank in tooltips either – burn times cannot be read there.
 - Less memory is kept after closing inventories and after leaving a single-player world.
 - JEI is out for 26.4 on Fabric and NeoForge and opens recipes there; JEI for 26.4.1, REI and EMI are not out yet.

@@ -67,6 +67,26 @@ public class JeiBridge implements IModPlugin, Viewer {
         //$$ } catch (Throwable ignored) {
         //$$     // this JEI cannot tell what is hidden
         //$$ }
+        //$$ // ...and when the player hides or shows something while playing: the rankings are built again.
+        //$$ if (visibility != null) {
+        //$$     try {
+        //$$         Class<?> api = Class.forName("mezz.jei.api.runtime.IIngredientVisibility");
+        //$$         Class<?> listener = Class.forName("mezz.jei.api.runtime.IIngredientVisibility$IListener");
+        //$$         Object proxy = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(), new Class<?>[]{listener}, (self, method, args) -> {
+        //$$             switch (method.getName()) {
+        //$$                 case "onIngredientVisibilityChanged" -> com.bestinpack.index.ItemIndex.markDirty();
+        //$$                 case "hashCode" -> { return System.identityHashCode(self); }
+        //$$                 case "equals" -> { return self == args[0]; }
+        //$$                 case "toString" -> { return "Best in Pack visibility listener"; }
+        //$$                 default -> {}
+        //$$             }
+        //$$             return null;
+        //$$         });
+        //$$         api.getMethod("registerListener", listener).invoke(visibility, proxy);
+        //$$     } catch (Throwable ignored) {
+        //$$         // a JEI without visibility listeners: what is hidden while playing counts from the next join
+        //$$     }
+        //$$ }
         //#endif
     }
 

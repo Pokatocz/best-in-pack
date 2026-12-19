@@ -133,6 +133,9 @@ public class BestInPackScreen extends Screen {
      * so it has no row of its own. It is listed as a guest while this screen is open, where it would rank.
      */
     private ItemStack guestPiece;
+    /** The screen was opened over an item the player has not discovered yet (onlyDiscovered): no jump, a status line. */
+    private boolean undiscoveredJump;
+    private int haveTicks;
 
     // Scrollbar dragging
     private boolean draggingV, draggingH;
@@ -167,6 +170,12 @@ public class BestInPackScreen extends Screen {
         Item item = hovered.getItem();
         BestInPackScreen s = new BestInPackScreen(parent);
         Minecraft client = Minecraft.getInstance();
+        // onlyDiscovered: an item the player never had is a "???" row. The open key over it (in a recipe viewer, a
+        // chest) must not point at that row - the screen opens as usual and says why.
+        if (com.bestinpack.client.Discovery.active() && !com.bestinpack.client.Discovery.isKnown(item)) {
+            s.undiscoveredJump = true;
+            return s;
+        }
         // Food, armor and tools before fuel – a wooden sword is more interesting as a sword than as firewood.
         for (Category cat : Category.values()) {
             Table t = ItemIndex.get(cat, client.level, client.player);
@@ -275,6 +284,10 @@ public class BestInPackScreen extends Screen {
             if (!jumpTo(jumpItem, jumpPiece) && jumpPiece != null) jumpTo(jumpItem, null);
             jumpItem = null;
             jumpPiece = null;
+        }
+        if (undiscoveredJump) {
+            undiscoveredJump = false;
+            setStatus(Component.translatable("bestinpack.tooltip.undiscovered"), 6000);
         }
     }
 
@@ -945,6 +958,13 @@ public class BestInPackScreen extends Screen {
         super.tick();
         if (com.bestinpack.client.Discovery.active() && discoveryVersion != com.bestinpack.client.Discovery.version()) {
             applyFilter();
+        }
+        // The game goes on behind this screen: what is picked up meanwhile counts for "Have" and the green names.
+        if (++haveTicks % 10 == 0 && table != null) {
+            Set<Item> items = haveItems;
+            Set<Row> rows = haveRows;
+            collectHave(Minecraft.getInstance());
+            if (haveOnly && !(haveItems.equals(items) && haveRows.equals(rows))) applyFilter();
         }
     }
 
@@ -1681,6 +1701,11 @@ public class BestInPackScreen extends Screen {
     }
 
     /** Self-test: the "Have" filter, as its button sets it. */
+    /** Self-test: true when the screen is about to jump to a row (it was opened over an item). */
+    public boolean jumpsForTest() {
+        return jumpItem != null;
+    }
+
     public void setHaveForTest(boolean on) {
         haveOnly = on;
         haveButton.setMessage(haveLabel());

@@ -36,6 +36,7 @@ public final class Discovery {
 
     private static final Set<Item> KNOWN = new HashSet<>();
     private static String worldKey;
+    private static String legacyKey;
     private static boolean dirty;
     private static int ticks;
     private static long lastSave;
@@ -79,6 +80,7 @@ public final class Discovery {
         save();
         KNOWN.clear();
         worldKey = null;
+        legacyKey = null;
     }
 
     static void tick(Minecraft client) {
@@ -144,12 +146,33 @@ public final class Discovery {
             ServerData info = client.getCurrentServer();
             raw = "server_" + (info != null ? info.ip : "unknown");
         }
+        legacyKey = plainKey(raw);
+        return keyOf(raw);
+    }
+
+    /** The name in lower case with everything but a-z, 0-9, ".", "_" and "-" as "_": safe as a file name. */
+    private static String plainKey(String raw) {
         return raw.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]+", "_");
+    }
+
+    /**
+     * The key of a world or server by its name. A name the plain form does not spell exactly ("Test A" and "Test_A"
+     * are both "test_a") also gets a number made from its real spelling, so that two such worlds do not share what
+     * was discovered and the welcome message. Before 0.9.9 the key was the plain form alone ({@link #legacyKey}).
+     */
+    public static String keyOf(String raw) {
+        String plain = plainKey(raw);
+        return plain.equals(raw) ? plain : plain + "-" + Integer.toHexString(raw.hashCode());
     }
 
     /** "world_<folder>" or "server_<address>" of the world joined last, null before joining. */
     public static String worldKey() {
         return worldKey;
+    }
+
+    /** The key this world had before 0.9.9, when that was another one; else null. */
+    public static String legacyKey() {
+        return legacyKey == null || legacyKey.equals(worldKey) ? null : legacyKey;
     }
 
     public static Path file() {
@@ -158,6 +181,18 @@ public final class Discovery {
 
     private static void load() {
         Path f = file();
+        // What was discovered under the key of before 0.9.9 is this world's start under its new key. A copy, not a
+        // move: the old key may be the real key of another world (a folder called "test_a" next to "Test A").
+        String legacy = legacyKey();
+        if (!Files.exists(f) && legacy != null) {
+            Path old = f.resolveSibling(legacy + ".txt");
+            try {
+                if (Files.exists(old)) Files.copy(old, f);
+            } catch (IOException e) {
+                BestInPack.LOGGER.warn("Could not copy {} to {}", old, f, e);
+                f = old; // read it where it is; it is written under the new key from now on
+            }
+        }
         if (!Files.exists(f)) return;
         try {
             for (String line : Files.readAllLines(f, StandardCharsets.UTF_8)) {

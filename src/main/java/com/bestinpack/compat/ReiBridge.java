@@ -11,6 +11,8 @@ import net.minecraft.world.item.ItemStack;
 public final class ReiBridge implements Viewer {
     /** The items REI lists, as last read; null before the first look. */
     private static java.util.Set<net.minecraft.world.item.Item> visible;
+    /** When REI's list was last read (System.nanoTime). */
+    private static long lastRead;
 
     @Override
     public String name() {
@@ -27,9 +29,15 @@ public final class ReiBridge implements Viewer {
         try {
             java.util.List<EntryStack<?>> list = me.shedaniel.rei.api.client.registry.entry.EntryRegistry.getInstance().getPreFilteredList();
             if (list == null || list.isEmpty()) return false; // REI has not filled its list yet: nothing is known
-            java.util.Set<net.minecraft.world.item.Item> before = visible;
-            if (read(list) && before != null) com.bestinpack.index.ItemIndex.markDirty();
-            return true;
+            // Opening the screen asks once per tab, right after one another: one look at the list serves them all.
+            long now = System.nanoTime();
+            if (visible == null || now - lastRead > 500_000_000L) {
+                java.util.Set<net.minecraft.world.item.Item> before = visible;
+                boolean changed = read(list);
+                lastRead = now;
+                if (changed && before != null) com.bestinpack.index.ItemIndex.markDirty();
+            }
+            return visible != null; // a list that could not be read is no list: not ready
         } catch (Throwable t) {
             return false;
         }

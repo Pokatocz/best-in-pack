@@ -49,6 +49,13 @@ public final class JoinMessages {
         if (client.player == null || worldKey == null || !Config.get().welcomeMessage) return false;
         Set<String> seen = readWelcomed();
         if (seen.contains(worldKey)) return false;
+        // Welcomed under the key of before 0.9.9: that entry becomes this world's, there is no second welcome.
+        String legacy = worldKey.equals(Discovery.worldKey()) ? Discovery.legacyKey() : null;
+        if (legacy != null && seen.remove(legacy)) {
+            seen.add(worldKey);
+            writeWelcomed(seen);
+            return false;
+        }
         Component text = welcomeText();
         if (text == null) return false; // no key and no button: nothing to point at
         chat(client, text);

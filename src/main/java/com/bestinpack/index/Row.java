@@ -119,6 +119,8 @@ public final class Row {
      * compare through this – rows that are shown as one line always share a place.
      */
     public static double q(double v) {
+        // A number too large to carry six decimals is compared as it is (rounding it would also overflow far out).
+        if (!(Math.abs(v) < 1e9)) return v;
         return Math.rint(v * 1e6) / 1e6 + 0.0; // "+ 0.0": no negative zero, which would sort below zero
     }
 
