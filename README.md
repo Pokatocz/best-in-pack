@@ -29,7 +29,7 @@ better. Best in Pack reads the real stats of every item in your game and puts th
 - **Jump to an item** – hover an item in your inventory, JEI, REI or EMI and press B to open its row.
 - **JEI, REI and EMI** – click a row to see how to craft it, right-click to see what it is used for.
 - **Client-only** – works on any server, nothing to install there.
-- **Fabric, Forge and NeoForge**, every Minecraft version from **1.18 to 26.4**.
+- **Fabric, Forge and NeoForge**, every Minecraft version from **1.18 to 26.4.1**.
 
 ## Screenshots
 
@@ -63,7 +63,7 @@ better. Best in Pack reads the real stats of every item in your game and puts th
 | 26.1 – 26.1.2 | `fabric-26.1-26.1.2` | `forge-26.1-26.1.2` | `neoforge-26.1-26.1.2` |
 | 26.2 | `fabric-26.2` | `forge-26.2` | `neoforge-26.2` |
 | 26.3 | `fabric-26.3` | `forge-26.3` | `neoforge-26.3` |
-| 26.4 | `fabric-26.4` | `forge-26.4` | `neoforge-26.4` |
+| 26.4 – 26.4.1 | `fabric-26.4-26.4.1` | `forge-26.4-26.4.1` | `neoforge-26.4-26.4.1` |
 
 ¹ Forge was never released for 1.21.2, so this file covers 1.21.3 and 1.21.4.
 ² NeoForge for 1.20.1 is a fork of Forge 47 and runs the Forge file.

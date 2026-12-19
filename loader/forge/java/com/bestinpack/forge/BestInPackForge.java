@@ -49,7 +49,12 @@ public class BestInPackForge {
         // Vanilla constructor + Forge setter: Forge 61 (1.21.11) changed its own constructors, this pair never changed.
         BestInPackClient.openKey.setKeyConflictContext(KeyConflictContext.UNIVERSAL);
 
-        //#if MC >= 1.19
+        //#if MC >= 26.4
+        //$$ // Forge 68 (26.4.1) dropped ModLoadingContext.get(); the mod container is found the same way on Forge 67 and 68.
+        //$$ net.minecraftforge.fml.ModList.getModContainerById(BestInPack.MOD_ID).ifPresent(c -> c.registerExtensionPoint(
+        //$$         ConfigScreenHandler.ConfigScreenFactory.class,
+        //$$         () -> new ConfigScreenHandler.ConfigScreenFactory((mc, parent) -> new OpenFolderScreen(parent))));
+        //#elif MC >= 1.19
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class,
                 () -> new ConfigScreenHandler.ConfigScreenFactory((mc, parent) -> new OpenFolderScreen(parent)));
         //#else

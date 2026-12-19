@@ -9,6 +9,9 @@
 - Tested on every loader and game version (85 combinations).
 - Added on 2026-12-09: Fabric and NeoForge for Minecraft 26.4; Forge for 26.4 followed on 2026-12-10. JEI and REI have
   no 26.4 release yet, so clicking a row opens no recipe there until they do. The other 48 files are unchanged.
+- Added on 2026-12-19: Minecraft 26.4.1. The three 26.4 files are replaced by files for 26.4 and 26.4.1 (Fabric,
+  NeoForge, Forge 67 and 68 - Forge 68 dropped a call the old Forge file made at startup). JEI is out for 26.4 on
+  Fabric and NeoForge and opens recipes there; JEI for 26.4.1, REI and EMI are not out yet.
 
 ## 0.9.7 – your own gear
 - Armor, weapons and tools are ranked by the stats of the piece itself. Gear with stats of its own (Silent Gear,
