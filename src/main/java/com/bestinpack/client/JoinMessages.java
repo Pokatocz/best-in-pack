@@ -49,9 +49,10 @@ public final class JoinMessages {
         if (client.player == null || worldKey == null || !Config.get().welcomeMessage) return false;
         Set<String> seen = readWelcomed();
         if (seen.contains(worldKey)) return false;
-        // Welcomed under the key of before 0.9.9: that entry becomes this world's, there is no second welcome.
+        // Welcomed under the key of before 0.9.9: no second welcome. The old entry stays - it may also be the
+        // real key of another world that was welcomed (a folder called "test_a" next to "Test A").
         String legacy = worldKey.equals(Discovery.worldKey()) ? Discovery.legacyKey() : null;
-        if (legacy != null && seen.remove(legacy)) {
+        if (legacy != null && seen.contains(legacy)) {
             seen.add(worldKey);
             writeWelcomed(seen);
             return false;

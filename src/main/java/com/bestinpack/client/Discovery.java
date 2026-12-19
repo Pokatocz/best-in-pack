@@ -157,12 +157,25 @@ public final class Discovery {
 
     /**
      * The key of a world or server by its name. A name the plain form does not spell exactly ("Test A" and "Test_A"
-     * are both "test_a") also gets a number made from its real spelling, so that two such worlds do not share what
-     * was discovered and the welcome message. Before 0.9.9 the key was the plain form alone ({@link #legacyKey}).
+     * are both "test_a") also gets "~" and a fingerprint of its real spelling, so that two such worlds do not share
+     * what was discovered and the welcome message. No plain name has a "~", so such a key is never the key of
+     * another world. Before 0.9.9 the key was the plain form alone ({@link #legacyKey}).
      */
     public static String keyOf(String raw) {
         String plain = plainKey(raw);
-        return plain.equals(raw) ? plain : plain + "-" + Integer.toHexString(raw.hashCode());
+        return plain.equals(raw) ? plain : plain + "~" + fingerprint(raw);
+    }
+
+    /** Twelve hex digits of the SHA-256 of a name. */
+    private static String fingerprint(String raw) {
+        try {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(12);
+            for (int i = 0; i < 6; i++) sb.append(String.format("%02x", hash[i] & 0xff));
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            return Integer.toHexString(raw.hashCode()); // every Java has SHA-256; this never runs
+        }
     }
 
     /** "world_<folder>" or "server_<address>" of the world joined last, null before joining. */

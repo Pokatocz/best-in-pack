@@ -31,7 +31,7 @@ public final class ReiBridge implements Viewer {
             if (list == null || list.isEmpty()) return false; // REI has not filled its list yet: nothing is known
             // Opening the screen asks once per tab, right after one another: one look at the list serves them all.
             long now = System.nanoTime();
-            if (visible == null || now - lastRead > 500_000_000L) {
+            if (lastRead == 0 || now - lastRead > 500_000_000L) { // also after a look that failed: not at once again
                 java.util.Set<net.minecraft.world.item.Item> before = visible;
                 boolean changed = read(list);
                 lastRead = now;

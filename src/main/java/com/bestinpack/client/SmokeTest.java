@@ -1612,7 +1612,7 @@ public final class SmokeTest {
     private static void edgesDiscovery(Minecraft client) {
         check("world_test_a".equals(Discovery.keyOf("world_test_a")) && "server_mc.example.net".equals(Discovery.keyOf("server_mc.example.net")),
                 "a world or server whose name is plain keeps its key");
-        check(!Discovery.keyOf("world_Test A").equals(Discovery.keyOf("world_Test_A")) && Discovery.keyOf("world_Test A").startsWith("world_test_a-")
+        check(!Discovery.keyOf("world_Test A").equals(Discovery.keyOf("world_Test_A")) && Discovery.keyOf("world_Test A").startsWith("world_test_a~")
                         && !Discovery.keyOf("world_Test A").equals(Discovery.keyOf("world_test_a")),
                 "\"Test A\", \"Test_A\" and \"test_a\" are three worlds (" + Discovery.keyOf("world_Test A") + ", " + Discovery.keyOf("world_Test_A") + ")");
         Path file = Config.path();
