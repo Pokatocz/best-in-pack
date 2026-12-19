@@ -82,6 +82,7 @@ public final class EmiBridge implements Viewer {
         List<EmiStack> shown = shown();
         if (shown == null || shown.isEmpty()) return false;
         if (shown != shownSeen || shown.size() != shownSize) {
+            boolean changed = shownSeen != null;
             Set<Item> set = new HashSet<>();
             for (EmiStack s : List.copyOf(shown)) {
                 ItemStack item = s.getItemStack();
@@ -90,6 +91,10 @@ public final class EmiBridge implements Viewer {
             visible = set;
             shownSeen = shown;
             shownSize = shown.size();
+            // A tooltip can ask before the rankings do: the change ready() looks for is then seen here first, and
+            // must not be lost - the rankings are built again all the same. (While they are being built this does
+            // nothing: the build ends with a fresh index.)
+            if (changed) com.bestinpack.index.ItemIndex.markDirty();
         }
         return !visible.contains(stack.getItem());
     }
