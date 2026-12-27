@@ -9,8 +9,11 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -24,12 +27,191 @@ public final class CreativeItems {
     private static final int MIN_PLAUSIBLE = 100;
     /** An item with more creative stacks than this is not gear (enchanted books, potions, filled tanks…). */
     private static final int MAX_VARIANTS = 64;
-    private static java.util.Map<Item, java.util.List<ItemStack>> variants = java.util.Map.of();
-    private static Set<Item> plainShown = Set.of();
+    /** Stacks looked at in one step. */
+    private static final int STEP = 100;
     /** What the last reading of the tabs found, for the log and the self-test. */
     public static String summary = "";
 
-    private static void summarize(java.util.Map<Item, java.util.List<ItemStack>> found, Set<Item> tooMany) {
+    /**
+     * What the creative inventory shows.
+     *
+     * @param items    every item in it
+     * @param variants the stacks of an item that differ from the item's default stack – gear that only has stats once
+     *                 it is built from parts (Silent Gear lists every tool in sixteen sample materials)
+     * @param plain    the items whose default stack is (also) shown
+     */
+    public record Shown(Set<Item> items, Map<Item, List<ItemStack>> variants, Set<Item> plain) {}
+
+    //#if MC < 1.19.3
+    //$$ /** Up to 1.19.2 the tabs are the same in every world: read once. */
+    //$$ private static Shown everywhere;
+    //#endif
+
+    private static <T> Set<T> identitySet() {
+        return Collections.newSetFromMap(new IdentityHashMap<>());
+    }
+
+    /**
+     * Reads the creative tabs one by one, in small steps: a big pack has hundreds of them, and filling them all at once
+     * makes the game stop for seconds. The tabs themselves are left as they were found. The game fills them when the
+     * creative inventory opens (and its search with them), and it must not find ours in their place.
+     */
+    public static final class Reader {
+        private final Level world;
+        private final Set<Item> items = identitySet();
+        private final Map<Item, List<ItemStack>> found = new IdentityHashMap<>();
+        private final Map<Item, ItemStack> defaults = new IdentityHashMap<>();
+        private final Set<Item> plain = identitySet(), tooMany = identitySet();
+        private final List<CreativeModeTab> tabs = new ArrayList<>();
+        /** The stacks of the last tab that was filled, still to be looked at. */
+        private final List<ItemStack> stacks = new ArrayList<>();
+        private int nextTab, nextStack;
+        private boolean failed;
+
+        public Reader(Level world) {
+            this.world = world;
+            //#if MC < 1.19.3
+            //$$ if (everywhere != null) return;
+            //#endif
+            try {
+                //#if MC >= 1.19.3
+                if (!canRestore()) {
+                    failed = true;
+                    BestInPack.LOGGER.warn("The contents of the creative tabs cannot be put back – ranking every item instead");
+                    return;
+                }
+                for (CreativeModeTab tab : CreativeModeTabs.allTabs()) if (tab.getType() == CreativeModeTab.Type.CATEGORY) tabs.add(tab);
+                //#else
+                //$$ // The search tab lists what the items put into any tab; the other tabs add what mods place there themselves.
+                //$$ for (CreativeModeTab tab : CreativeModeTab.TABS) {
+                //$$     if (tab != null && tab != CreativeModeTab.TAB_HOTBAR && tab != CreativeModeTab.TAB_INVENTORY) tabs.add(tab);
+                //$$ }
+                //#endif
+            } catch (Throwable t) {
+                fail(t);
+            }
+        }
+
+        private void fail(Throwable t) {
+            // A broken creative tab of some mod must not hide everything: rank all items as before.
+            failed = true;
+            BestInPack.LOGGER.warn("Could not read the creative tabs – ranking every item instead", t);
+        }
+
+        @Override
+        public String toString() {
+            //#if MC >= 1.19.3
+            return "creative tab " + (nextTab == 0 ? "" : tabs.get(nextTab - 1).getDisplayName().getString()) + " (" + stacks.size() + " stacks)";
+            //#else
+            //$$ return "creative tab " + (nextTab == 0 ? "" : tabs.get(nextTab - 1).getRecipeFolderName()) + " (" + stacks.size() + " stacks)";
+            //#endif
+        }
+
+        /** How far the reading is, 0 to 1. */
+        public double progress() {
+            return tabs.isEmpty() ? 1 : (double) nextTab / tabs.size();
+        }
+
+        /** One step: fills one tab, or looks at some of its stacks. False when nothing is left to do. */
+        public boolean step() {
+            if (failed) return false;
+            if (nextStack < stacks.size()) {
+                for (int end = Math.min(stacks.size(), nextStack + STEP); nextStack < end; nextStack++) note(stacks.get(nextStack));
+                return true;
+            }
+            if (nextTab >= tabs.size()) return false;
+            CreativeModeTab tab = tabs.get(nextTab++);
+            stacks.clear();
+            nextStack = 0;
+            try {
+                fill(tab);
+            } catch (Throwable t) {
+                fail(t);
+            }
+            return !failed;
+        }
+
+        /** Puts what a tab shows (and what only the search finds of it) into {@link #stacks}. */
+        private void fill(CreativeModeTab tab) throws ReflectiveOperationException {
+            //#if MC >= 1.19.3
+            Object shown = tabItems.get(tab), searched = tabSearchItems.get(tab);
+            try {
+                // Without operator items: the operator tab only holds command blocks and other technical blocks.
+                //#if MC >= 1.19.4
+                tab.buildContents(new CreativeModeTab.ItemDisplayParameters(world.enabledFeatures(), false, world.registryAccess()));
+                //#else
+                //$$ tab.buildContents(world.enabledFeatures(), false);
+                //#endif
+                Set<ItemStack> seen = identitySet();   // most stacks are the same object in both
+                for (ItemStack s : tab.getDisplayItems()) if (seen.add(s)) stacks.add(s);
+                for (ItemStack s : tab.getSearchTabDisplayItems()) if (seen.add(s)) stacks.add(s);
+            } finally {
+                tabItems.set(tab, shown);
+                tabSearchItems.set(tab, searched);
+            }
+            //#else
+            //$$ net.minecraft.core.NonNullList<ItemStack> list = net.minecraft.core.NonNullList.create();
+            //$$ try {
+            //$$     tab.fillItemList(list);
+            //$$     stacks.addAll(list);
+            //$$ } catch (Throwable t) {   // a tab that throws is skipped
+            //$$     BestInPack.LOGGER.debug("Could not read the creative tab {}", tab.getRecipeFolderName(), t);
+            //$$ }
+            //#endif
+        }
+
+        /** Files a stack under "the default stack" or under "a variant" of its item. */
+        private void note(ItemStack s) {
+            if (s == null || s.isEmpty()) return;
+            Item item = s.getItem();
+            items.add(item);
+            if (tooMany.contains(item)) return;
+            try {
+                ItemStack def = defaults.get(item);
+                if (def == null) {
+                    def = item.getDefaultInstance();
+                    defaults.put(item, def == null ? ItemStack.EMPTY : def);
+                }
+                if (def == null || def.isEmpty() || sameStack(s, def)) {
+                    plain.add(item);
+                    return;
+                }
+                List<ItemStack> list = found.computeIfAbsent(item, k -> new ArrayList<>(4));
+                for (ItemStack o : list) if (sameStack(o, s)) return;
+                if (list.size() >= MAX_VARIANTS) {
+                    tooMany.add(item);
+                    return;
+                }
+                ItemStack one = s.copy();
+                one.setCount(1);
+                list.add(one);
+            } catch (Throwable t) {
+                // An item that cannot be compared is simply ranked as before.
+                tooMany.add(item);
+            }
+        }
+
+        /** What was found, once {@link #step} has nothing left to do; null when the tabs cannot be read (then nothing is filtered). */
+        public Shown result() {
+            //#if MC < 1.19.3
+            //$$ if (everywhere != null) return everywhere;
+            //#endif
+            if (failed) return null;
+            if (items.size() < MIN_PLAUSIBLE) {
+                BestInPack.LOGGER.warn("Only {} items found in the creative tabs – ranking every item instead", items.size());
+                return null;
+            }
+            for (Item item : tooMany) found.remove(item);
+            summarize(found, tooMany);
+            Shown shown = new Shown(items, found, plain);
+            //#if MC < 1.19.3
+            //$$ everywhere = shown;
+            //#endif
+            return shown;
+        }
+    }
+
+    private static void summarize(Map<Item, List<ItemStack>> found, Set<Item> tooMany) {
         StringBuilder sb = new StringBuilder().append(found.size()).append(" items with variants");
         if (!tooMany.isEmpty()) {
             sb.append("; ").append(tooMany.size()).append(" with more than ").append(MAX_VARIANTS).append(" (not ranked piece by piece):");
@@ -43,128 +225,6 @@ public final class CreativeItems {
         BestInPack.LOGGER.debug("Creative inventory: {}", summary);
     }
 
-    /**
-     * The stacks of an item that the creative inventory shows and that differ from the item's default stack – gear
-     * that only has stats once it is built from parts (Silent Gear lists every tool in sixteen sample materials).
-     * Filled by {@link #collect}; empty for ordinary items, and where this is not supported.
-     */
-    public static java.util.Map<Item, java.util.List<ItemStack>> variants() {
-        return variants;
-    }
-
-    /** True when the creative inventory (also) shows the item's default stack itself. */
-    public static boolean showsPlain(Item item) {
-        return plainShown.contains(item);
-    }
-    //#if MC < 1.19.3
-    //$$ private static Set<Item> legacyItems;
-    //#endif
-    //#if MC >= 1.21
-    /** Self-test only: behave as if the game's record of the last tab build could not be reached. */
-    public static boolean testNoCacheAccess;
-    /** Self-test only: how often a tab build was handed back by resetting the game's record / by filling its search. */
-    public static int tabResets, searchFills;
-    private static java.lang.reflect.Field tabCache;
-    private static boolean tabCacheSearched;
-    //#endif
-
-    /** The creative-inventory items of this world, or null when they cannot be read (then nothing is filtered). */
-    public static Set<Item> collect(Level world) {
-        //#if MC >= 1.19.3
-        variants = java.util.Map.of();
-        plainShown = Set.of();
-        //#endif
-        if (world == null) return null;
-        try {
-            //#if MC >= 1.19.3
-            // Without operator items: the op tab only holds command blocks and other technical blocks. The creative
-            // screen rebuilds the tabs with its own settings when it opens.
-            Set<Item> items = Collections.newSetFromMap(new IdentityHashMap<>());
-            //#if MC >= 1.21
-            // From 1.21 the creative screen fills the game's creative search only when it builds the tabs itself, so
-            // a build from here must not count as the game's own: see forgetTabBuild. (An exception in the middle of
-            // the build has changed the tabs as well.)
-            boolean unchanged = false;
-            try {
-                unchanged = !CreativeModeTabs.tryRebuildTabContents(world.enabledFeatures(), false, world.registryAccess());
-                readTabs(items);
-            } finally {
-                if (!unchanged) forgetTabBuild(world);
-            }
-            //#else
-            //#if MC >= 1.19.4
-            //$$ CreativeModeTabs.tryRebuildTabContents(world.enabledFeatures(), false, world.registryAccess());
-            //#else
-            //$$ CreativeModeTabs.tryRebuildTabContents(world.enabledFeatures(), false);
-            //#endif
-            //$$ readTabs(items);
-            //#endif
-            //#else
-            //$$ // Up to 1.19.2 the tabs are filled by asking every item, and they are the same in every world: read
-            //$$ // them once. The search tab lists what the items put into any tab; the other tabs add what mods place
-            //$$ // there themselves. A tab that throws is skipped. (No operator items: they are in no tab here.)
-            //$$ if (legacyItems != null) return legacyItems;   // and the variants found with them stay
-            //$$ Set<Item> items = Collections.newSetFromMap(new IdentityHashMap<>());
-            //$$ java.util.Map<Item, java.util.List<ItemStack>> found = new IdentityHashMap<>();
-            //$$ java.util.Map<Item, ItemStack> defaults = new IdentityHashMap<>();
-            //$$ Set<Item> plain = Collections.newSetFromMap(new IdentityHashMap<>());
-            //$$ Set<Item> tooMany = Collections.newSetFromMap(new IdentityHashMap<>());
-            //$$ for (CreativeModeTab tab : CreativeModeTab.TABS) {
-            //$$     if (tab == null || tab == CreativeModeTab.TAB_HOTBAR || tab == CreativeModeTab.TAB_INVENTORY) continue;
-            //$$     net.minecraft.core.NonNullList<ItemStack> list = net.minecraft.core.NonNullList.create();
-            //$$     try {
-            //$$         tab.fillItemList(list);
-            //$$     } catch (Throwable t) {
-            //$$         BestInPack.LOGGER.debug("Could not read the creative tab {}", tab.getRecipeFolderName(), t);
-            //$$         continue;
-            //$$     }
-            //$$     for (ItemStack s : list) {
-            //$$         items.add(s.getItem());
-            //$$         noteVariant(s, found, defaults, plain, tooMany);
-            //$$     }
-            //$$ }
-            //$$ for (Item item : tooMany) found.remove(item);
-            //$$ variants = found;
-            //$$ plainShown = plain;
-            //$$ summarize(found, tooMany);
-            //$$ if (items.size() >= MIN_PLAUSIBLE) legacyItems = items;
-            //#endif
-            if (items.size() < MIN_PLAUSIBLE) {
-                BestInPack.LOGGER.warn("Only {} items found in the creative tabs – ranking every item instead", items.size());
-                variants = java.util.Map.of();
-                plainShown = Set.of();
-                return null;
-            }
-            return items;
-        } catch (Throwable t) {
-            // A broken creative tab of some mod must not hide everything: rank all items as before.
-            BestInPack.LOGGER.warn("Could not read the creative tabs – ranking every item instead", t);
-            variants = java.util.Map.of();
-            plainShown = Set.of();
-            return null;
-        }
-    }
-
-    //#if MC >= 1.19.3
-    private static void readTabs(Set<Item> items) {
-        java.util.Map<Item, java.util.List<ItemStack>> found = new IdentityHashMap<>();
-        java.util.Map<Item, ItemStack> defaults = new IdentityHashMap<>();
-        Set<Item> plain = Collections.newSetFromMap(new IdentityHashMap<>());
-        Set<Item> tooMany = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (CreativeModeTab tab : CreativeModeTabs.allTabs()) {
-            if (tab.getType() != CreativeModeTab.Type.CATEGORY) continue;
-            for (ItemStack s : tab.getDisplayItems()) items.add(s.getItem());
-            for (ItemStack s : tab.getSearchTabDisplayItems()) items.add(s.getItem());
-            for (ItemStack s : tab.getDisplayItems()) noteVariant(s, found, defaults, plain, tooMany);
-            for (ItemStack s : tab.getSearchTabDisplayItems()) noteVariant(s, found, defaults, plain, tooMany);
-        }
-        for (Item item : tooMany) found.remove(item);
-        variants = found;
-        plainShown = plain;
-        summarize(found, tooMany);
-    }
-    //#endif
-
     /** True when two stacks are one item with the same data. */
     private static boolean sameStack(ItemStack a, ItemStack b) {
         //#if MC >= 1.20.5
@@ -174,86 +234,32 @@ public final class CreativeItems {
         //#endif
     }
 
-    /** Files a creative-inventory stack under "the default stack" or under "a variant" of its item. */
-    private static void noteVariant(ItemStack s, java.util.Map<Item, java.util.List<ItemStack>> found,
-                                    java.util.Map<Item, ItemStack> defaults, Set<Item> plain, Set<Item> tooMany) {
-        if (s == null || s.isEmpty()) return;
-        Item item = s.getItem();
-        if (tooMany.contains(item)) return;
-        try {
-            ItemStack def = defaults.get(item);
-            if (def == null) {
-                def = item.getDefaultInstance();
-                defaults.put(item, def == null ? ItemStack.EMPTY : def);
-            }
-            if (def == null || def.isEmpty() || sameStack(s, def)) {
-                plain.add(item);
-                return;
-            }
-            java.util.List<ItemStack> list = found.computeIfAbsent(item, k -> new java.util.ArrayList<>(4));
-            for (ItemStack o : list) if (sameStack(o, s)) return;
-            if (list.size() >= MAX_VARIANTS) {
-                tooMany.add(item);
-                return;
-            }
-            ItemStack one = s.copy();
-            one.setCount(1);
-            list.add(one);
-        } catch (Throwable t) {
-            // An item that cannot be compared is simply ranked as before.
-            tooMany.add(item);
-        }
-    }
-
-    //#if MC >= 1.21
+    //#if MC >= 1.19.3
     /**
-     * Makes the game forget that the tabs were just built. The game remembers the settings of the last build and the
-     * creative screen fills its search (and whatever a mod loader adds to it, such as NeoForge's searches for mod
-     * tabs) only when it finds that it has to build the tabs again. After a build from here it would find them up to
-     * date, and its search box would find nothing (issue #3). With the record gone, the screen builds the tabs and
-     * its search itself the next time it opens or ticks - exactly as it does in a game without this mod.
+     * Where a tab keeps what it shows and what the search finds of it. Private, and found by their types – a
+     * Collection and a Set, the only ones a tab has – so the names they have on each loader do not matter.
      */
-    private static void forgetTabBuild(Level world) {
-        try {
-            if (!tabCacheSearched) {
-                tabCacheSearched = true;
-                // CreativeModeTabs keeps the last settings in its only static field of this type (private; found by
-                // its type, so the name it has on each loader does not matter).
-                for (java.lang.reflect.Field f : CreativeModeTabs.class.getDeclaredFields()) {
-                    int m = f.getModifiers();
-                    if (java.lang.reflect.Modifier.isStatic(m) && !java.lang.reflect.Modifier.isFinal(m)
-                            && f.getType() == CreativeModeTab.ItemDisplayParameters.class) {
-                        f.setAccessible(true);
-                        tabCache = f;
-                        break;
-                    }
-                }
-                if (tabCache == null) BestInPack.LOGGER.warn("The game's record of the creative tabs was not found – filling its creative search directly");
-            }
-            if (tabCache != null && !testNoCacheAccess) {
-                tabCache.set(null, null);
-                tabResets++;
-                return;
-            }
-        } catch (Throwable t) {
-            tabCache = null;
-            BestInPack.LOGGER.warn("Could not reset the game's record of the creative tabs – filling its creative search directly", t);
-        }
-        fillCreativeSearch(world);
-    }
+    private static java.lang.reflect.Field tabItems, tabSearchItems;
+    private static boolean fieldsSearched;
 
-    /** The second-best way: fill the game's creative search from the tabs as they are now, like the creative screen does. */
-    private static void fillCreativeSearch(Level world) {
-        try {
-            net.minecraft.client.multiplayer.ClientPacketListener connection = net.minecraft.client.Minecraft.getInstance().getConnection();
-            if (connection == null) return;
-            java.util.List<ItemStack> all = java.util.List.copyOf(CreativeModeTabs.searchTab().getDisplayItems());
-            connection.searchTrees().updateCreativeTooltips(world.registryAccess(), all);
-            connection.searchTrees().updateCreativeTags(all);
-            searchFills++;
-        } catch (Throwable t) {
-            BestInPack.LOGGER.warn("Could not fill the game's creative search", t);
+    /** True when the contents of a tab can be put back after reading it. */
+    public static boolean canRestore() {
+        if (!fieldsSearched) {
+            fieldsSearched = true;
+            try {
+                for (java.lang.reflect.Field f : CreativeModeTab.class.getDeclaredFields()) {
+                    if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                    if (f.getType() == java.util.Collection.class && tabItems == null) tabItems = f;
+                    else if (f.getType() == Set.class && tabSearchItems == null) tabSearchItems = f;
+                }
+                if (tabItems != null) tabItems.setAccessible(true);
+                if (tabSearchItems != null) tabSearchItems.setAccessible(true);
+            } catch (Throwable t) {
+                BestInPack.LOGGER.warn("Could not reach the contents of the creative tabs", t);
+                tabItems = null;
+            }
         }
+        return tabItems != null && tabSearchItems != null;
     }
     //#endif
 }

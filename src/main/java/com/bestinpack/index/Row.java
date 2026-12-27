@@ -53,6 +53,18 @@ public final class Row {
      * (1, 2, 2, 4). Filled by {@link ItemIndex} after indexing.
      */
     public final Map<String, Integer> ranks = new HashMap<>(4);
+    /** The number cells as the table shows them ("1.5", "874.8k"), each worked out once: drawing a row only reads them. */
+    private String[] cells;
+
+    // ---- with enchantments (see Enchanted)
+    /** This piece with the best enchantments it can have, a row of the table with enchantments; null until it is made. */
+    Row enchanted;
+    /** For a row with enchantments: the row it was made from. */
+    public Row plain;
+    /** For a row with enchantments: its numbers without them (the same positions as {@link #values}). */
+    public double[] before;
+    /** For a row with enchantments: the names of those that change a number ("Sharpness V"), "" when none does. */
+    public String with = "";
 
     public Row(ItemStack stack, String id, String modId, String modName, String name, int columns) {
         this.stack = stack;
@@ -68,6 +80,28 @@ public final class Row {
         this.texts = new String[columns];
     }
 
+    /** The row of the same item in the table with enchantments: {@code stack} is the enchanted piece, the numbers follow. */
+    Row(Row plain, ItemStack stack, int columns) {
+        this.stack = stack;
+        this.item = plain.item;
+        this.id = plain.id;
+        this.modId = plain.modId;
+        this.modName = plain.modName;
+        this.name = plain.name;
+        this.nameLower = plain.nameLower;
+        this.rawId = plain.rawId;
+        this.values = new double[columns];
+        Arrays.fill(this.values, Double.NaN);
+        this.texts = new String[columns];
+        this.custom = plain.custom;
+        this.variant = plain.variant;
+        this.own = plain.own;
+        this.pins = plain.pins;
+        this.facet = plain.facet;
+        this.facets.addAll(plain.facets);
+        this.plain = plain;
+    }
+
     public double value(int col) {
         return values[col];
     }
@@ -78,6 +112,19 @@ public final class Row {
 
     public boolean hasValue(int col) {
         return !Double.isNaN(values[col]);
+    }
+
+    /** A number as its cell shows it, "–" when there is none. */
+    public String cell(int col, int decimals) {
+        if (cells == null) cells = new String[values.length];
+        String s = cells[col];
+        if (s == null) cells[col] = s = hasValue(col) ? ItemIndex.fmtCompact(values[col], decimals) : "–";
+        return s;
+    }
+
+    /** True when the enchantments of this row changed this number. */
+    public boolean enchantedNumber(int col) {
+        return before != null && hasValue(col) && (Double.isNaN(before[col]) || q(before[col]) != q(values[col]));
     }
 
     /** True when the modpack's overrides.json changed this number. */

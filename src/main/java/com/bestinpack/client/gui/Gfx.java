@@ -53,6 +53,38 @@ public final class Gfx {
         //#endif
     }
 
+    /** Draws texts in one go: up to 1.21.1 each text is a draw call of its own otherwise, two hundred for a full list. */
+    public static void batched(GuiGraphics g, Runnable texts) {
+        //#if MC >= 1.20 && MC < 1.21.2
+        g.drawManaged(texts);
+        //#else
+        //$$ texts.run();
+        //#endif
+    }
+
+    /** True where the model of an icon can be loaded ahead of drawing it. */
+    //#if MC < 1.21.2
+    public static final boolean CAN_LOAD_ICONS = true;
+    //#else
+    //$$ public static final boolean CAN_LOAD_ICONS = false;
+    //#endif
+
+    /**
+     * Loads the model an icon is drawn with. The game has them all in memory; with ModernFix's dynamic resources, which
+     * big packs use to save that memory, a model is only loaded when it is first asked for.
+     */
+    public static void loadIcon(ItemStack stack) {
+        //#if MC < 1.21.2
+        net.minecraft.client.Minecraft client = net.minecraft.client.Minecraft.getInstance();
+        try {
+            client.getItemRenderer().getModel(stack, client.level, client.player, 0);
+        } catch (Throwable t) {
+            // Whatever is wrong with it shows when it is drawn.
+            com.bestinpack.BestInPack.LOGGER.debug("Loading the icon of {} ahead failed", stack, t);
+        }
+        //#endif
+    }
+
     public static void openFolder(Path dir) {
         //#if MC >= 26.3
         //$$ com.mojang.blaze3d.Blaze3D.openPath(dir);

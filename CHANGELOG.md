@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0 – smooth in big packs, and enchantments
+- No more long freeze a moment after joining a world or when Best in Pack opens, and much smoother tabs and scrolling
+  in packs with hundreds of mods:
+  - The rankings are made a few milliseconds at a time after you join a world, not all at once. When something changes
+    (you hide items in JEI, REI or EMI, or edit the config), the last rankings stay until the new ones are ready.
+  - A tab is sorted and its texts are prepared before you open it.
+  - New icons come in over a few frames. Packs with ModernFix's dynamic resources load an item's model only when its
+    icon is first drawn – Best in Pack now loads the next ones ahead (Minecraft 1.18 – 1.21.1).
+- New switch **Enchanted** in Armor and in Weapons & Tools: the stats with the best enchantments on every piece.
+  Damage and DPS with Sharpness, mining speed with Efficiency, and for armor how much of a hit one piece blocks with
+  Protection. Enchantments from other mods count too when they always work; Smite or Fire Protection do not. Point at
+  a number to see which enchantments it is with and what it is without them.
+- The creative inventory and its search are not touched any more while the rankings are made.
+
 ## 0.9.9 – fixes
 - Minecraft 26.4.1: one file per loader for 26.4 and 26.4.1 (Forge 67 and 68).
 - Hidden items (config, JEI, REI, EMI) no longer get a rank or a row of their own when you hold them.

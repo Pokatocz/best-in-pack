@@ -23,6 +23,8 @@ def classes(path):
             n: z.read(n).decode("utf-8", "replace") for n in z.namelist()
             if n in ("fabric.mod.json", "META-INF/mods.toml", "META-INF/neoforge.mods.toml")}
 
+# classes that only the in-game self-test needs: tools/gen.py leaves them out of every release
+TEST_ONLY = ("client/SmokeTest", "client/WorldStarter", "client/Screenshots")
 
 bad = 0
 count = 0
@@ -35,7 +37,7 @@ for name, compile_mc, versions in ERAS:
         if not os.path.exists(path):
             print("MISSING", jar); bad += 1; continue
         cls, names, meta = classes(path)
-        if any("SmokeTest" in n for n in names): problems.append("contains SmokeTest")
+        if any(t in n for n in names for t in TEST_ONLY): problems.append("contains test code")
         for n, data in cls.items():
             for pat in FORBIDDEN:
                 if pat.search(data): problems.append("%s references %s" % (n.split("/")[-1], pat.pattern.decode()))
@@ -59,7 +61,7 @@ for name, compile_mc, versions in ERAS:
             cand = [f for f in os.listdir(OLD) if f.startswith("BestInPack-%s-%s-" % (loader, name)) and f.endswith(".jar")]
             if cand:
                 ocls, _, _ = classes(os.path.join(OLD, cand[0]))
-                gone = sorted(n for n in ocls if n not in cls and "SmokeTest" not in n)
+                gone = sorted(n for n in ocls if n not in cls and not any(t in n for t in TEST_ONLY))
                 new = sorted(n for n in cls if n not in ocls)
                 diff = sorted(n.split("/")[-1] for n in cls if n in ocls and cls[n] != ocls[n])
                 note = " | vs %s: %d classes, %d identical, %d changed%s%s" % (

@@ -352,6 +352,7 @@ public final class Config {
                 Search box           type a name, @mod to show one mod, -word to hide
                 Have                 only items in your inventory
                 Details              show all columns
+                Enchanted            the same with the best enchantments on every piece (armor, weapons)
                 Gear button          open the settings folder
                 Mouse wheel          scroll, Shift + wheel scrolls sideways
 

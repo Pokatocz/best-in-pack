@@ -22,6 +22,8 @@ better. Best in Pack reads the real stats of every item in your game and puts th
   (DPS, armor and toughness, hunger and saturation, burn time…). Click any column to sort by it.
 - **Search** by name, `@mod` to show one mod, `-word` to leave things out.
 - **Details** shows every stat, including special bonuses like flight or damage immunity.
+- **Enchanted** shows armor, weapons and tools with the best enchantments on every piece – damage with Sharpness,
+  how much a chestplate blocks with Protection, how fast a pickaxe mines with Efficiency.
 - **Have** shows only the items in your inventory – items you have are green in every list. Your own gear (built
   from parts, or with a bonus of its own) shows with its real stats.
 - **Shift tooltip rank** – hold Shift over any item: *Best in Pack: #2 of 14 weapons (by DPS)*. Armor, weapons

@@ -12,6 +12,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
@@ -35,6 +36,10 @@ public final class SmokeTest {
 
     /** The loader passes a function that registers a per-tick callback. */
     public static void install(Consumer<Runnable> onTick) {
+        if (Boolean.getBoolean("bestinpack.packtest")) {   // in a modpack
+            onTick.accept(SmokeTestPack::tick);
+            return;
+        }
         try {
             Files.deleteIfExists(JoinMessages.welcomedFile());
         } catch (Exception ignored) {}
@@ -64,6 +69,8 @@ public final class SmokeTest {
                     if (!piecesDone) pieces(client);
                     else if (!overridesDone) overrides(client);
                     else if (!edgesDone) edges(client);
+                    else if (!smoothDone) smooth(client);
+                    else if (!enchantedDone) enchanted(client);
                     else finish(client);
                 }
                 case 5 -> survival(client);
@@ -165,14 +172,22 @@ public final class SmokeTest {
             boolean open = Screens.current() instanceof BestInPackScreen;
             if (!open && ticks < keyStageTick + 100) return;
             check(open, "the open key in the world opens Best in Pack (after " + (ticks - keyStageTick) + " ticks)");
-            Screens.set(null);
+            log("the screen opened " + (ItemIndex.ready() ? "with the rankings there" : "while the rankings were being made (" + ItemIndex.progress() + " %)"));
             keyStage = 3;
-            check(ItemIndex.isBuilt(), "index built after join");
-            //#if MC >= 1.21
-            log("creative tabs handed back to the game: record reset " + com.bestinpack.index.CreativeItems.tabResets
-                    + "x, search filled directly " + com.bestinpack.index.CreativeItems.searchFills + "x");
-            check(com.bestinpack.index.CreativeItems.tabResets > 0 && com.bestinpack.index.CreativeItems.searchFills == 0,
-                    "after reading the creative tabs the game is left to build them itself (record reset)");
+            keyStageTick = ticks;
+            return;
+        }
+        if (keyStage == 3) {
+            // The rankings are made while the game goes on; the screen shows them as soon as they are there.
+            boolean there = ItemIndex.isBuilt() && Screens.current() instanceof BestInPackScreen s && s.listForTest();
+            if (!there && ticks < keyStageTick + 1200) return;
+            check(ItemIndex.isBuilt(), "index built after join (" + (ticks - keyStageTick) + " ticks after the screen opened, in " + ItemIndex.lastSlices
+                    + " parts, " + ItemIndex.lastBuildMillis() + " ms together, the longest step " + Math.round(ItemIndex.lastLongestStep) + " ms)");
+            check(there, "the screen that was open meanwhile shows the rankings");
+            Screens.set(null);
+            keyStage = 4;
+            //#if MC >= 1.19.3
+            check(com.bestinpack.index.CreativeItems.canRestore(), "the contents of the creative tabs can be put back after reading them");
             //#endif
             // Only items from the creative inventory are ranked; the config switch turns the filter off and on again.
             int skipped = ItemIndex.lastNotInCreative();
@@ -990,26 +1005,13 @@ public final class SmokeTest {
                     "the operator tab does not change the rankings (" + ItemIndex.lastNotInCreative() + " items outside the creative inventory, as before)");
             client.options.operatorItemsTab().set(false);
             Screens.set(null);
-            //#if MC >= 1.21
-            // The second-best way, for a game whose record of the tabs cannot be reset: the search is filled directly.
-            // (The tabs were last built with the operator tab, so this rebuild changes them; the creative screen then
-            // finds them built the way it wants and must find the search filled as well.)
-            com.bestinpack.index.CreativeItems.testNoCacheAccess = true;
             ItemIndex.rebuild(client.level, client.player);
-            com.bestinpack.index.CreativeItems.testNoCacheAccess = false;
-            //#endif
             Screens.set(new InventoryScreen(client.player));
         } else if (searchStage == 4 && at == 75) {
             int op = operatorTabItems();
             int hits = creativeSearchHits(client, "diamond");
             check(op == 0, "the operator tab is hidden again when it is turned off");
             check(hits > 0, "creative search works after the operator tab was turned off (diamond: " + hits + ")");
-            //#if MC >= 1.21
-            int opHits = creativeSearchHits(client, "command block");
-            check(com.bestinpack.index.CreativeItems.searchFills == 1 && opHits == 0,
-                    "filling the game's search directly works too (filled " + com.bestinpack.index.CreativeItems.searchFills
-                            + "x, operator items gone from the search: " + (opHits == 0) + ")");
-            //#endif
             Screens.set(null);
             phase = 4;
             ticks = 0;
@@ -1851,6 +1853,261 @@ public final class SmokeTest {
             ItemIndex.ensureBuilt(client.level, client.player);
         }
     }
+
+    // ------------------------------------------------------------------ smooth: the rankings are made in small steps
+
+    private static boolean smoothDone;
+    private static int smoothTick;
+
+    /** Everything the rankings say, as text: every row of every table with its numbers, notes and places. */
+    private static List<String> everything() {
+        List<String> out = new ArrayList<>();
+        for (Category c : Category.values()) {
+            for (com.bestinpack.index.Table t : new com.bestinpack.index.Table[]{ItemIndex.table(c), ItemIndex.enchantedTable(c)}) {
+                if (t == null) continue;
+                List<com.bestinpack.index.Row> rows = t.order("") == null ? t.rows : t.order("");
+                for (com.bestinpack.index.Row r : rows) {
+                    out.add(c + " " + r.id + " " + r.name + " " + java.util.Arrays.toString(r.values) + " " + java.util.Arrays.toString(r.texts) + " "
+                            + new java.util.TreeMap<>(r.ranks) + " " + r.facets + " " + r.with + " " + (r.plain == null ? ItemIndex.ranksFor(r.stack) : ""));
+                }
+            }
+        }
+        return out;
+    }
+
+    //#if MC >= 1.19.3
+    /** What the creative tabs hold, as the very objects: to see whether they were touched. */
+    private static List<Object> tabContents() {
+        List<Object> out = new ArrayList<>();
+        for (net.minecraft.world.item.CreativeModeTab tab : net.minecraft.world.item.CreativeModeTabs.allTabs()) {
+            out.add(tab.getDisplayItems());
+            if (tab.getType() == net.minecraft.world.item.CreativeModeTab.Type.CATEGORY) out.add(tab.getSearchTabDisplayItems());
+        }
+        return out;
+    }
+    //#endif
+
+    /**
+     * The rankings are made in small steps while the game goes on: the result is the same as in one go, the old ones
+     * stay in use meanwhile, the creative tabs are not touched, and the icons of a list come in over a few frames.
+     */
+    private static void smooth(Minecraft client) {
+        smoothTick++;
+        try {
+            if (smoothTick == 1) {
+                Screens.set(null);
+                ItemIndex.rebuild(client.level, client.player);
+                List<String> atOnce = everything();
+                //#if MC >= 1.19.3
+                List<Object> tabsBefore = tabContents();
+                //#endif
+                int versionBefore = ItemIndex.version(), looks = 0, gaps = 0;
+                ItemIndex.markDirty();
+                while (ItemIndex.version() == versionBefore && looks < 100_000) {
+                    ItemIndex.tick(client.level, client.player, 1, true);
+                    if (ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty() || ItemIndex.table(Category.FOOD) == null) gaps++;
+                    looks++;
+                }
+                check(ItemIndex.isBuilt() && ItemIndex.lastSlices > 5, "made again a millisecond at a time: " + ItemIndex.lastSlices + " parts, "
+                        + ItemIndex.lastBuildMillis() + " ms together, the longest step " + String.format(java.util.Locale.ROOT, "%.1f", ItemIndex.lastLongestStep) + " ms");
+                check(gaps == 0, "the last rankings stay in use until the new ones are finished (" + looks + " looks, " + gaps + " without a rank)");
+                List<String> inParts = everything();
+                int differ = Math.abs(atOnce.size() - inParts.size());
+                String example = "";
+                for (int i = 0; i < Math.min(atOnce.size(), inParts.size()); i++) {
+                    if (!atOnce.get(i).equals(inParts.get(i))) {
+                        if (example.isEmpty()) example = ": " + atOnce.get(i) + " <> " + inParts.get(i);
+                        differ++;
+                    }
+                }
+                check(differ == 0 && atOnce.size() > 100, "in parts or at once, the rankings are the same (" + atOnce.size() + " rows, " + differ + " differ" + example + ")");
+                //#if MC >= 1.19.3
+                List<Object> tabsAfter = tabContents();
+                boolean same = tabsBefore.size() == tabsAfter.size();
+                for (int i = 0; same && i < tabsBefore.size(); i++) same = tabsBefore.get(i) == tabsAfter.get(i);
+                check(same, "the creative tabs hold what they held before (" + tabsBefore.size() + " lists)");
+                //#endif
+                check(ItemIndex.fmt(12.5, 1).equals("12.5") && ItemIndex.fmt(3, 1).equals("3") && ItemIndex.fmt(1.25, 1).equals("1.3") && ItemIndex.fmt(0.04, 1).equals("0")
+                        && ItemIndex.fmt(1.600000023841858, 2).equals("1.6") && ItemIndex.fmt(100, 1).equals("100") && ItemIndex.fmt(-2.55, 1).equals("-2.6")
+                        && ItemIndex.fmt(Double.POSITIVE_INFINITY, 1).equals("∞") && ItemIndex.fmtCompact(999_950, 0).equals("1M") && ItemIndex.fmtCompact(874_800, 1).equals("874.8k"),
+                        "numbers are written as before (12.5, 3, 1.3, 0, 1.6, 100, -2.6, ∞, 1M, 874.8k)");
+                Screens.set(new BestInPackScreen(null));
+            }
+            if (smoothTick == 20 && Screens.current() instanceof BestInPackScreen s) {
+                s.selectCategoryForTest(Category.WEAPONS);
+                s.dragScrollbarForTest(0.5);
+                // The list is made anew behind the screen: it stays where it is.
+                double before = s.scrollForTest();
+                int rows = s.visibleRowCountForTest();
+                ItemIndex.rebuild(client.level, client.player);
+                s.tick();
+                check(s.scrollForTest() == before && s.visibleRowCountForTest() == rows, "new rankings behind an open screen: the list stays where it is (" + before + ", " + rows + " rows)");
+            }
+            if (smoothTick == 80) {
+                boolean open = Screens.current() instanceof BestInPackScreen;
+                check(open && ((BestInPackScreen) Screens.current()).iconsWaitingForTest() == 0, "every icon on screen is drawn"
+                        + (open ? " (" + ((BestInPackScreen) Screens.current()).iconsWaitingForTest() + " still waiting)" : " (no screen)"));
+                Screens.set(null);
+                // Opened before there are any rankings, over an item: the screen says how far they are, then jumps to it.
+                ItemIndex.clear();
+                BestInPackScreen early = BestInPackScreen.openAt(null, new ItemStack(Items.DIAMOND_CHESTPLATE));
+                Screens.set(early);
+                check(!early.listForTest(), "without rankings the screen has no list yet");
+                smoothMark = smoothTick;
+            }
+            if (smoothMark > 0 && smoothTick > smoothMark) {
+                boolean there = Screens.current() instanceof BestInPackScreen s && s.listForTest();
+                if (smoothTick == smoothMark + 2 && !there) shot(client, "smoke_ranking");
+                if (!there && smoothTick < smoothMark + 1200) return;
+                List<String> rows = there ? ((BestInPackScreen) Screens.current()).firstNamesForTest(40) : List.of();
+                check(there && ItemIndex.isBuilt() && rows.stream().anyMatch(r -> r.startsWith("Diamond Chestplate")),
+                        "the list came " + (smoothTick - smoothMark) + " ticks later, at the item the screen was opened over");
+                Screens.set(null);
+                smoothDone = true;
+                ticks = 0;
+            }
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: smooth test", t);
+            check(false, "smooth test ran (" + t + ")");
+            Screens.set(null);
+            smoothDone = true;
+            ticks = 0;
+        }
+    }
+
+    private static int smoothMark;
+
+    // ------------------------------------------------------------------ the switch for enchantments
+
+    private static boolean enchantedDone;
+    private static int enchantedTick;
+    private static volatile String serverSays;
+
+    /** The game's own numbers for an enchanted sword and an enchanted chestplate, asked on the server's thread. */
+    private static void askServer(Minecraft client, ItemStack sword, float damage, ItemStack chestplate) {
+        var server = client.getSingleplayerServer();
+        if (server == null) return;
+        server.execute(() -> {
+            try {
+                var player = server.getPlayerList().getPlayers().get(0);
+                //#if MC >= 1.21
+                net.minecraft.server.level.ServerLevel level = server.overworld();
+                float hit = net.minecraft.world.item.enchantment.EnchantmentHelper.modifyDamage(level, sword, player, player.damageSources().playerAttack(player), damage);
+                ItemStack worn = player.getItemBySlot(EquipmentSlot.CHEST);
+                player.setItemSlot(EquipmentSlot.CHEST, chestplate.copy());
+                float points = net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageProtection(level, player, player.damageSources().mobAttack(player));
+                player.setItemSlot(EquipmentSlot.CHEST, worn);
+                //#else
+                //#if MC >= 1.20.5
+                //$$ float hit = damage + net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageBonus(sword, (net.minecraft.world.entity.EntityType<?>) null);
+                //#else
+                //$$ float hit = damage + net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageBonus(sword, net.minecraft.world.entity.MobType.UNDEFINED);
+                //#endif
+                //#if MC >= 1.19.4
+                //$$ var attack = player.damageSources().mobAttack(player);
+                //#else
+                //$$ var attack = net.minecraft.world.damagesource.DamageSource.mobAttack(player);
+                //#endif
+                //$$ float points = net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageProtection(List.of(chestplate), attack);
+                //#endif
+                serverSays = hit + " " + points;
+            } catch (Throwable t) {
+                BestInPack.LOGGER.error("SMOKE: asking the server about enchantments", t);
+                serverSays = "error " + t;
+            }
+        });
+    }
+
+    /** With the switch on, weapons, armor and tools have the numbers of the game with the best enchantments on them. */
+    private static void enchanted(Minecraft client) {
+        enchantedTick++;
+        try {
+            if (enchantedTick == 1) {
+                ItemIndex.ensureBuilt(client.level, client.player);
+                com.bestinpack.index.Table weapons = ItemIndex.enchantedTable(Category.WEAPONS), armor = ItemIndex.enchantedTable(Category.ARMOR);
+                check(weapons != null && armor != null && ItemIndex.enchantedTable(Category.FOOD) == null, "armor and weapons have a table with enchantments, food has none");
+                check(weapons.rows.size() == ItemIndex.table(Category.WEAPONS).rows.size() && armor.rows.size() == ItemIndex.table(Category.ARMOR).rows.size(),
+                        "with the same items in it (" + weapons.rows.size() + " weapons and tools, " + armor.rows.size() + " pieces of armor)");
+                com.bestinpack.index.Row sword = ItemIndex.enchanted(Category.WEAPONS, tableRow(client, Category.WEAPONS, Items.DIAMOND_SWORD));
+                com.bestinpack.index.Row pickaxe = ItemIndex.enchanted(Category.WEAPONS, tableRow(client, Category.WEAPONS, Items.DIAMOND_PICKAXE));
+                com.bestinpack.index.Row stick = ItemIndex.enchanted(Category.WEAPONS, tableRow(client, Category.WEAPONS, Items.SHEARS));
+                com.bestinpack.index.Row chestplate = ItemIndex.enchanted(Category.ARMOR, tableRow(client, Category.ARMOR, Items.DIAMOND_CHESTPLATE));
+                int dmg = weapons.indexOf("damage"), dps = weapons.indexOf("dps"), speed = weapons.indexOf("speed"), mining = weapons.indexOf("mining"), score = weapons.indexOf("score");
+                int blocks = armor.indexOf("blocks"), points = armor.indexOf("armor");
+                log("enchanted: Diamond Sword " + sword.before[dmg] + " -> " + sword.value(dmg) + " damage, " + sword.before[dps] + " -> " + sword.value(dps) + " DPS (" + sword.with + "); Diamond Pickaxe "
+                        + pickaxe.before[mining] + " -> " + pickaxe.value(mining) + " (" + pickaxe.with + "); Diamond Chestplate " + chestplate.before[blocks] + " -> " + chestplate.value(blocks)
+                        + " % (" + chestplate.with + "); Shears \"" + (stick == null ? "no row" : stick.with) + "\"");
+                check(near(sword.before[dmg], 7) && sword.value(dmg) >= 10 - 1e-6 && sword.with.contains("Sharpness V") && near(sword.value(dps), sword.value(dmg) * sword.value(speed)),
+                        "a diamond sword hits for " + sword.value(dmg) + " instead of 7 with " + sword.with + ", and the DPS follows");
+                check(near(pickaxe.before[mining], 8) && pickaxe.value(mining) >= 34 - 1e-6 && pickaxe.value(score) > pickaxe.before[score] * 2, "a diamond pickaxe mines at " + pickaxe.value(mining)
+                        + " instead of 8 with " + pickaxe.with + ", and the score follows");
+                check(near(chestplate.before[blocks], 16) && chestplate.value(blocks) >= 29.44 - 1e-6 && near(chestplate.value(points), chestplate.before[points]) && chestplate.with.contains("Protection IV"),
+                        "a diamond chestplate blocks " + chestplate.value(blocks) + " % instead of 16 % with " + chestplate.with);
+                boolean sorted = true, dressed = true;
+                for (int i = 1; i < armor.order("").size(); i++) if (armor.order("").get(i - 1).value(blocks) < armor.order("").get(i).value(blocks) - 1e-9) sorted = false;
+                for (com.bestinpack.index.Row r : weapons.rows) if (!r.with.isEmpty() && !r.stack.isEnchanted()) dressed = false;
+                check(sorted, "the armor is ranked by what it blocks");
+                check(dressed, "every piece that counts enchantments wears them (their names are in its tooltip)");
+                askServer(client, sword.stack.copy(), 7f, chestplate.stack.copy());
+                enchantedHit = sword.value(dmg);
+                enchantedBlocks = chestplate.value(blocks);
+                enchantedScreen = new BestInPackScreen(null);
+                Screens.set(enchantedScreen);
+                enchantedScreen.selectCategoryForTest(Category.WEAPONS);
+                enchantedScreen.selectFacetForTest("Weapons");
+                enchantedScreen.resetSortForTest();
+                enchantedScreen.setSearchForTest("diamond sword @minecraft");
+                check("7".equals(enchantedScreen.cellForTest(0, "damage")) && !enchantedScreen.enchantedForTest(), "the switch is off at first: damage " + enchantedScreen.cellForTest(0, "damage"));
+                check(enchantedScreen.clickEnchantedForTest() && enchantedScreen.enchantedForTest(), "a click turns the switch on");
+                enchantedScreen.setSearchForTest("diamond sword @minecraft");
+                check(ItemIndex.fmtCompact(enchantedHit, 1).equals(enchantedScreen.cellForTest(0, "damage")), "and the list shows the damage with enchantments: " + enchantedScreen.cellForTest(0, "damage"));
+                enchantedScreen.setSearchForTest("");
+            }
+            if (enchantedTick == 30) {
+                shot(client, "smoke_enchanted_weapons");
+                enchantedScreen.selectCategoryForTest(Category.ARMOR);
+                check("blocks".equals(enchantedScreen.sortedByForTest()), "with the switch on, the armor tab opens sorted by what a piece blocks (sorted by " + enchantedScreen.sortedByForTest() + ")");
+                enchantedScreen.setSearchForTest("diamond chestplate @minecraft");
+                check(ItemIndex.fmtCompact(enchantedBlocks, 1).equals(enchantedScreen.cellForTest(0, "blocks")), "the armor tab has a column for what a piece blocks: " + enchantedScreen.cellForTest(0, "blocks"));
+                enchantedScreen.setSearchForTest("");
+                double[] cell = enchantedScreen.rowCenterForTest(2, "blocks");
+                if (cell != null) hover(client, cell[0], cell[1]);
+            }
+            if (enchantedTick == 40) fixHover(client);
+            if (enchantedTick == 70) {
+                shot(client, "smoke_enchanted_armor");
+                int rows = enchantedScreen.visibleRowCountForTest();
+                enchantedScreen.setHaveForTest(true);
+                enchantedScreen.setHaveForTest(false);
+                check(enchantedScreen.visibleRowCountForTest() == rows, "\"Have\" works with the switch on");
+                enchantedScreen.selectCategoryForTest(Category.FOOD);
+                check(!enchantedScreen.enchantedForTest() && !enchantedScreen.clickEnchantedForTest() && enchantedScreen.visibleRowCountForTest() > 0, "the food tab has no such switch");
+                enchantedScreen.selectCategoryForTest(Category.ARMOR);
+                check(enchantedScreen.clickEnchantedForTest() && !enchantedScreen.enchantedForTest() && enchantedScreen.cellForTest(0, "blocks") == null, "a second click turns it off");
+                check("armor".equals(enchantedScreen.sortedByForTest()), "and the armor is ranked by its armor points again (sorted by " + enchantedScreen.sortedByForTest() + ")");
+                Screens.set(null);
+            }
+            if (enchantedTick >= 70 && (serverSays != null || enchantedTick > 400)) {
+                log("the server says: hit and protection points " + serverSays);
+                String[] says = serverSays == null ? new String[0] : serverSays.split(" ");
+                boolean fine = says.length == 2 && !says[0].equals("error");
+                check(fine && near(Double.parseDouble(says[0]), enchantedHit), "the game itself gives the same damage for the enchanted sword (" + serverSays + ")");
+                double blocks = fine ? (1 - (1 - 4 / 25.0) * (1 - Math.min(20, Double.parseDouble(says[1])) / 25)) * 100 : -1;
+                check(fine && near(blocks, enchantedBlocks), "and the same protection for the chestplate (" + blocks + " %)");
+                enchantedDone = true;
+                ticks = 0;
+            }
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: enchantments test", t);
+            check(false, "enchantments test ran (" + t + ")");
+            Screens.set(null);
+            enchantedDone = true;
+            ticks = 0;
+        }
+    }
+
+    private static BestInPackScreen enchantedScreen;
+    private static double enchantedHit, enchantedBlocks;
 
     private static void finish(Minecraft client) {
         //#if MC < 1.20

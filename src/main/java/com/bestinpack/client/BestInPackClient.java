@@ -34,7 +34,7 @@ public final class BestInPackClient {
     public static final String KEY_NAME = "key.bestinpack.open";
     public static final String KEY_CATEGORY = "key.category.bestinpack.general";
 
-    /** Ticks to wait after joining before the index is built, so the join itself is not slowed down. */
+    /** Ticks to wait after joining before the rankings are made, so the join itself is not slowed down. */
     private static final int BUILD_DELAY_TICKS = 40;
     private static int buildCountdown = -1;
     /** True from joining until the world is on screen – the delay before the first build starts only then. */
@@ -75,8 +75,9 @@ public final class BestInPackClient {
                 }
             }
         }
-        // Build the index shortly after joining, so the first Shift-tooltip or screen opening is instant.
-        if (buildCountdown > 0 && client.level != null && client.player != null) {
+        if (client.level == null || client.player == null) return;
+        // The rankings are made shortly after joining, so that they are there for the first Shift-tooltip or opening.
+        if (buildCountdown > 0) {
             boolean wait = false;
             // The delay starts when the world is on screen, not under "Loading terrain": what a server sends after
             // the login (a mod's own data such as Silent Gear's materials, NeoForge's data maps with mod fuels) can
@@ -85,10 +86,14 @@ public final class BestInPackClient {
                 if (com.bestinpack.client.Screens.current() == null || --worldWait <= 0) awaitingWorld = false;
                 else wait = true;
             }
-            if (!wait && --buildCountdown == 0) {
-                if (!ItemIndex.isBuilt()) ItemIndex.ensureBuilt(client.level, client.player);
-                JoinMessages.afterJoin(client);
-            }
+            if (!wait && --buildCountdown == 0) JoinMessages.afterJoin(client);
+        }
+        // They are made a few milliseconds at a time: a big pack takes seconds, and nobody should have to stand still
+        // for that. More while a menu is open, and most while the screen has nothing to show yet.
+        Screen open = com.bestinpack.client.Screens.current();
+        boolean here = open instanceof BestInPackScreen;
+        if (buildCountdown == 0 || here) {
+            ItemIndex.tick(client.level, client.player, here ? (ItemIndex.ready() ? 12 : 40) : open != null ? 8 : 5, here);
         }
     }
 

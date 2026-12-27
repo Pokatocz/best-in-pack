@@ -51,4 +51,21 @@ final class WorldStarter {
         //$$ client.createLevel(name, settings, registries, net.minecraft.world.level.levelgen.WorldGenSettings.makeDefault(registries));
         //#endif
     }
+
+    /** A flat world, for the test in modpacks: a pack's terrain takes minutes to make and is not what is tested. */
+    static void createFlat(Minecraft client, String name) {
+        //#if MC >= 1.19.4 && MC < 1.21.2
+        LevelSettings settings = new LevelSettings(name, GameType.CREATIVE, false, Difficulty.PEACEFUL, true,
+                new net.minecraft.world.level.GameRules(), WorldDataConfiguration.DEFAULT);
+        java.util.function.Function<net.minecraft.core.RegistryAccess, net.minecraft.world.level.levelgen.WorldDimensions> flat =
+                r -> r.registryOrThrow(net.minecraft.core.registries.Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.FLAT).value().createWorldDimensions();
+        //#if MC >= 1.20.3
+        client.createWorldOpenFlows().createFreshLevel(name, settings, new WorldOptions(1234L, false, false), flat, Screens.current());
+        //#else
+        //$$ client.createWorldOpenFlows().createFreshLevel(name, settings, new WorldOptions(1234L, false, false), flat);
+        //#endif
+        //#else
+        //$$ createOrLoad(client, name);
+        //#endif
+    }
 }

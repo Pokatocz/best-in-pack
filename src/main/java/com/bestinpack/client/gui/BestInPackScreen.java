@@ -59,6 +59,7 @@ public class BestInPackScreen extends Screen {
     private static final int BOTTOM_PAD = 46;
     private static final int SCROLLBAR_W = 6;
     private static final int HSCROLL_H = 6;
+    private static final int ENCHANTED_GAP = 8;
     private static final int ITEM_MIN_W = 140;
     private static final int ITEM_MAX_W = 260;
 
@@ -67,8 +68,38 @@ public class BestInPackScreen extends Screen {
     private static final String ARROW_DOWN = "▼", ARROW_UP = "▲";
 
     /** Rows with identical stats collapsed into one line. */
-    private record Group(Row head, List<Row> others) {
+    private static final class Group {
+        final Row head;
+        final List<Row> others;
+        /** The texts of the line, worked out when it first comes into view. */
+        Line line;
+
+        Group(Row head, List<Row> others) {
+            this.head = head;
+            this.others = others;
+        }
+
         int size() { return 1 + others.size(); }
+    }
+
+    /**
+     * What a line shows, cut to the width of its columns, and where in them it starts. The list is made anew whenever it
+     * changes (search, sort, chips, columns), so a line never has to be worked out twice.
+     */
+    private static final class Line {
+        final boolean known;
+        String place, count, name;
+        int placeW, countW;
+        /** By scrolling column: the text, its distance from the left edge of the column, and its colour. */
+        final String[] cells;
+        final int[] offsets, colors;
+
+        Line(boolean known, int columns) {
+            this.known = known;
+            this.cells = new String[columns];
+            this.offsets = new int[columns];
+            this.colors = new int[columns];
+        }
     }
 
     //#if MC >= 1.21.11
@@ -84,10 +115,14 @@ public class BestInPackScreen extends Screen {
     //$$ private static final net.minecraft.resources.ResourceLocation GEAR_TEXTURE = Ids.of("bestinpack", "textures/gui/gear_button.png");
     //#endif
 
+    /** A column (by its key: the tables with and without enchantments have different ones) and the direction. */
+    private record Sort(String key, boolean descending) {}
+
     /** Remembered between openings. */
     private static Category lastCategory = Category.FOOD;
     private static Boolean lastDetails = null; // null = not touched this session, use the config default
-    private static final Map<Category, int[]> lastSort = new EnumMap<>(Category.class); // [col, desc(1/0)]
+    private static boolean lastEnchanted = false;
+    private static final Map<Category, Sort> lastSort = new EnumMap<>(Category.class);
     private static final Map<Category, String> lastFacet = new EnumMap<>(Category.class);
 
     private final Screen parent;
@@ -104,6 +139,12 @@ public class BestInPackScreen extends Screen {
     private boolean sortDesc = true;
     private boolean haveOnly = false;
     private boolean details = lastDetails != null ? lastDetails : config.detailsByDefault;
+    /** The "Enchanted" switch: armor and weapons with the best enchantments they can have. */
+    private boolean enchanted = lastEnchanted;
+    /** The rankings that are shown ({@link ItemIndex#version}); when there are newer ones, the list is made again. */
+    private int version = -1;
+    /** Items in the list, all rows of every line. */
+    private int listedItems;
     private String facet = null; // null = all
     private Set<Item> haveItems = Set.of();
     /**
@@ -127,7 +168,10 @@ public class BestInPackScreen extends Screen {
     private long highlightUntil;
     /** The stack that was under the pointer – tells the pieces of gear that is ranked piece by piece apart. */
     private ItemStack jumpPiece;
+    private ItemStack highlightPiece;
     private Row highlightRow;
+    /** The stack to jump to once there are rankings: the open key was pressed over it before the first were finished. */
+    private ItemStack aim;
     /**
      * A player's own piece of gear the open key was pressed over – built from other parts than the ranked samples,
      * so it has no row of its own. It is listed as a guest while this screen is open, where it would rank.
@@ -136,6 +180,28 @@ public class BestInPackScreen extends Screen {
     /** The screen was opened over an item the player has not discovered yet (onlyDiscovered): no jump, a status line. */
     private boolean undiscoveredJump;
     private int haveTicks;
+    /** The stacks the player carried at the last look, to see at a glance that nothing has changed. */
+    private List<ItemStack> carried = List.of();
+    private Category carriedFor;
+
+    /**
+     * Icons are drawn for the first time a few at a time: with models that are loaded when they are first needed
+     * (ModernFix's dynamic resources, common in big packs) a page of new icons can take a tenth of a second, which is
+     * felt as a hitch in every new part of the list. What does not fit into a frame follows in the next ones.
+     */
+    private static final long NEW_ICONS_PER_FRAME = 3_000_000L; // nanoseconds
+    /** The lines whose icon was drawn in the last frame and in this one. */
+    private Set<Group> iconsBefore = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private Set<Group> iconsNow = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private long newIconTime;
+    private int iconsWaiting;
+    /** Icons that will be needed soon, loaded while the list rests (see {@link #prepareIcons}). */
+    private static final long NEXT_ICONS_PER_FRAME = 3_000_000L; // nanoseconds, on average
+    /** What the last ones took longer than that: a heavy one is followed by frames without any. */
+    private long nextIconsOwed;
+    private java.util.Iterator<Row> nextIcons;
+    private final Set<Object> prepared = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private int restingAt = -1, restingFrames;
 
     // Scrollbar dragging
     private boolean draggingV, draggingH;
@@ -145,6 +211,8 @@ public class BestInPackScreen extends Screen {
     private Button haveButton;
     private Button detailsButton;
     private Button helpButton;
+    /** Only in the tabs of things that can be enchanted. */
+    private Button enchantButton;
     private final Map<Category, Button> tabButtons = new EnumMap<>(Category.class);
     private final List<Button> chipButtons = new ArrayList<>();
     private final Map<String, Button> chipByFacet = new HashMap<>();
@@ -155,52 +223,62 @@ public class BestInPackScreen extends Screen {
     private List<Column> scrollCols = List.of();
     private int[] frozenX = new int[0], frozenW = new int[0];
     private int[] scrollX = new int[0], scrollW = new int[0]; // scrollX relative to viewport start
+    private int[] scrollCol = new int[0]; // the position of each scrolling column in the table
+    private final Map<String, String> labels = new HashMap<>(); // of the columns, by key
     private int tableX, tableW, frozenTotalW, scrollTotalW, viewportW, listTop, listBottom;
 
     public BestInPackScreen(Screen parent) {
         super(Component.translatable("bestinpack.screen.title"));
         this.parent = parent;
+        lastSort.remove(category);   // a screen opens the way its tab is ranked
     }
 
     /**
      * A screen that opens on the given item: its tab, its chip, natural sort, no search – scrolled to the row and
-     * with the row outlined. Falls back to the normal screen when the item is not ranked anywhere.
+     * with the row outlined. Falls back to the normal screen when the item is not ranked anywhere. While the first
+     * rankings are still being made, the screen jumps to the item as soon as they are there.
      */
     public static BestInPackScreen openAt(Screen parent, ItemStack hovered) {
-        Item item = hovered.getItem();
         BestInPackScreen s = new BestInPackScreen(parent);
-        Minecraft client = Minecraft.getInstance();
+        if (ItemIndex.ready()) s.aimAt(hovered);
+        else s.aim = hovered.copy();
+        return s;
+    }
+
+    private void aimAt(ItemStack hovered) {
+        Item item = hovered.getItem();
         // onlyDiscovered: an item the player never had is a "???" row. The open key over it (in a recipe viewer, a
         // chest) must not point at that row - the screen opens as usual and says why.
         if (com.bestinpack.client.Discovery.active() && !com.bestinpack.client.Discovery.isKnown(item)) {
-            s.undiscoveredJump = true;
-            return s;
+            undiscoveredJump = true;
+            return;
         }
         // Food, armor and tools before fuel – a wooden sword is more interesting as a sword than as firewood.
         for (Category cat : Category.values()) {
-            Table t = ItemIndex.get(cat, client.level, client.player);
+            Table t = ItemIndex.table(cat);
             if (t == null || (cat == Category.FUEL && !ItemIndex.hasFuelData())) continue;
             // Armor, weapons and tools: the row of this very piece. A piece with numbers no ranked row has (the
             // player's own) joins the list as a guest, where it would rank. Food and fuel go by item.
             Row target = ItemIndex.pieceRow(cat, hovered);
-            if (target != null && target.own) s.guestPiece = hovered.copy();
+            if (target != null && target.own) guestPiece = hovered.copy();
             if (target == null) for (Row r : t.rows) if (r.item == item) { target = r; break; }
             if (target == null) continue;
-            s.category = cat;
+            category = cat;
             lastCategory = cat;
             lastFacet.put(cat, target.facet != null && t.facets().contains(target.facet) ? target.facet : null);
             lastSort.remove(cat);
-            s.jumpItem = item;
-            s.jumpPiece = hovered.copy();
-            return s;
+            sortCol = -1;
+            jumpItem = item;
+            jumpPiece = hovered.copy();
+            return;
         }
-        return s;
     }
 
     // ------------------------------------------------------------------ setup
 
     @Override
     protected void init() {
+        ItemIndex.look();
         tabButtons.clear();
         int tabW = Math.min(92, (this.width - 40) / Category.values().length), gap = 4;
         int totalTabs = Category.values().length * tabW + (Category.values().length - 1) * gap;
@@ -279,6 +357,11 @@ public class BestInPackScreen extends Screen {
             overrideProblemsShown = true;
             setStatus(Component.translatable("bestinpack.status.overrides", problems).withStyle(ChatFormatting.RED), 10000);
         }
+        jump();
+    }
+
+    /** Goes to the item the screen was opened over, if it was. */
+    private void jump() {
         if (jumpItem != null) {
             // The row of the piece under the pointer; a piece that is not ranked itself shows its item's first row.
             if (!jumpTo(jumpItem, jumpPiece) && jumpPiece != null) jumpTo(jumpItem, null);
@@ -291,7 +374,6 @@ public class BestInPackScreen extends Screen {
         }
     }
 
-    /** Scrolls the row that holds the item into the middle of the list and outlines it for a while. */
     /** Scrolls to the row of the item (and piece, when one is given) and outlines it; false when it is not listed. */
     private boolean jumpTo(Item item, ItemStack piece) {
         if (table == null) return false;
@@ -302,7 +384,7 @@ public class BestInPackScreen extends Screen {
         sortCol = table.sortFor(facet);
         sortDesc = table.columns.get(sortCol).descDefault();
         applyFilter();
-        Row target = piece == null ? null : ItemIndex.pieceRow(category, piece);
+        Row target = piece == null ? null : pieceRow(piece);
         if (piece != null && target == null && (category == Category.ARMOR || category == Category.WEAPONS)) return false;
         for (int i = 0; i < visible.size(); i++) {
             Group g = visible.get(i);
@@ -311,6 +393,7 @@ public class BestInPackScreen extends Screen {
             clampScroll();
             highlightItem = item;
             highlightRow = target;
+            highlightPiece = piece;
             highlightUntil = System.currentTimeMillis() + 8000;
             Row shown = target != null ? target : g.head;
             setStatus(Component.translatable("bestinpack.status.jumped", shown.stack.getHoverName()));
@@ -366,45 +449,91 @@ public class BestInPackScreen extends Screen {
 
     private void switchCategory(Category cat) {
         if (cat == category) return;
-        lastSort.put(category, new int[]{sortCol, sortDesc ? 1 : 0});
+        rememberSort();
         category = cat;
         lastCategory = cat;
         scroll = 0;
         hScroll = 0;
-        int[] remembered = lastSort.get(cat);
-        if (remembered != null) {
-            sortCol = remembered[0];
-            sortDesc = remembered[1] == 1;
-        } else {
-            sortCol = -1;
-        }
+        sortCol = -1;
         loadTable();
     }
 
+    /** Remembers how the list is sorted – unless it is the way the tab is ranked, which is where every list starts. */
+    private void rememberSort() {
+        if (table == null || sortCol < 0) return;
+        if (naturalOrder()) lastSort.remove(category);
+        else lastSort.put(category, new Sort(table.columns.get(sortCol).key(), sortDesc));
+    }
+
+    /** True while the list shows armor or weapons with enchantments. */
+    private boolean enchantedShown() {
+        return enchanted && ItemIndex.enchantedTable(category) != null;
+    }
+
+    /** Shows the table of the tab: sorted as it was last (when no column is set), otherwise the way it is ranked. */
     private void loadTable() {
-        Minecraft client = Minecraft.getInstance();
         for (Map.Entry<Category, Button> e : tabButtons.entrySet()) {
             e.getValue().active = e.getKey() != category;
         }
-        table = ItemIndex.get(category, client.level, client.player);
+        version = ItemIndex.version();
+        table = enchantedShown() ? ItemIndex.enchantedTable(category) : ItemIndex.table(category);
         if (category == Category.FUEL && !ItemIndex.hasFuelData()) table = null;
 
         facet = lastFacet.get(category);
         if (table != null && facet != null && !table.facets().contains(facet)) facet = null;
 
         if (table != null && (sortCol < 0 || sortCol >= table.columns.size())) {
-            sortCol = table.sortFor(facet);
-            sortDesc = table.columns.get(sortCol).descDefault();
+            Sort last = lastSort.get(category);
+            sortCol = last == null ? -1 : table.indexOf(last.key());
+            sortDesc = last != null && last.descending();
+            if (sortCol < 0) {
+                sortCol = table.sortFor(facet);
+                sortDesc = table.columns.get(sortCol).descDefault();
+            }
         }
+        carriedFor = null;
         buildChips();
         layoutColumns();
         applyFilter();
+    }
+
+    /** New rankings took the place of those on screen: the same view of the new ones, at the same place in the list. */
+    private void refresh() {
+        double down = scroll, sideways = hScroll;
+        rememberSort();
+        sortCol = -1;
+        if (aim != null && ItemIndex.ready()) {
+            aimAt(aim);
+            aim = null;
+        }
+        loadTable();
+        scroll = down;
+        hScroll = sideways;
+        clampScroll();
+        if (highlightPiece != null) highlightRow = pieceRow(highlightPiece);
+        jump();
+    }
+
+    private void toggleEnchanted() {
+        rememberSort();
+        sortCol = -1;
+        enchanted = !enchanted;
+        lastEnchanted = enchanted;
+        scroll = 0;
+        hScroll = 0;
+        loadTable();
+    }
+
+    private Component enchantedLabel(boolean small) {
+        Component base = Component.translatable(small ? "bestinpack.button.enchanted.short" : "bestinpack.button.enchanted");
+        return enchanted ? Component.literal("✔ ").append(base) : base;
     }
 
     private void buildChips() {
         for (Button b : chipButtons) this.removeWidget(b);
         chipButtons.clear();
         chipByFacet.clear();
+        enchantButton = null;
         if (table == null || table.facets().isEmpty()) return;
 
         List<String> labels = new ArrayList<>();
@@ -416,7 +545,20 @@ public class BestInPackScreen extends Screen {
             widths[i] = this.font.width(chipText(labels.get(i))) + 12;
             total += widths[i] + 3;
         }
-        int x = (this.width - total) / 2;
+        // The switch for enchantments sits at the end of the row, a little apart from the chips. It is measured with its
+        // check mark, so that nothing moves when it is clicked.
+        boolean canEnchant = ItemIndex.enchantedTable(category) != null, small = false;
+        int enchantW = 0;
+        if (canEnchant) {
+            int mark = this.font.width("✔ ") + 12;
+            enchantW = this.font.width(Component.translatable("bestinpack.button.enchanted")) + mark;
+            if (total + ENCHANTED_GAP + enchantW > this.width - 8) {
+                small = true;
+                enchantW = this.font.width(Component.translatable("bestinpack.button.enchanted.short")) + mark;
+            }
+            total += ENCHANTED_GAP + enchantW;
+        }
+        int x = Math.max(2, (this.width - total) / 2);
         for (int i = 0; i < labels.size(); i++) {
             String f = labels.get(i);
             Button b = Button.builder(chipText(f), btn -> selectFacet(f))
@@ -425,6 +567,13 @@ public class BestInPackScreen extends Screen {
             chipByFacet.put(f == null ? "" : f, b);
             this.addRenderableWidget(b);
             x += widths[i] + 3;
+        }
+        if (canEnchant) {
+            enchantButton = Button.builder(enchantedLabel(small), btn -> toggleEnchanted())
+                    .bounds(x + ENCHANTED_GAP, CHIPS_Y, enchantW, CHIP_H).build();
+            enchantButton.setTooltip(Tooltip.create(Component.translatable("bestinpack.button.enchanted.tooltip")));
+            chipButtons.add(enchantButton);
+            this.addRenderableWidget(enchantButton);
         }
         updateChipStates();
     }
@@ -465,30 +614,48 @@ public class BestInPackScreen extends Screen {
         com.bestinpack.config.Overrides.get(); // writes overrides.json when there is none
     }
 
+    /** The row of a piece of gear in the table that is shown (with or without enchantments), or null. */
+    private Row pieceRow(ItemStack piece) {
+        Row r = ItemIndex.pieceRow(category, piece);
+        return r != null && enchantedShown() ? ItemIndex.enchanted(category, r) : r;
+    }
+
     private void collectHave(Minecraft client) {
-        Set<Item> set = new HashSet<>();
         List<ItemStack> stacks = new ArrayList<>();
         Player player = client.player;
         if (player != null) {
             Inventory inv = player.getInventory();
             for (int i = 0; i < inv.getContainerSize(); i++) {
                 ItemStack s = inv.getItem(i);
-                if (!s.isEmpty()) { set.add(s.getItem()); stacks.add(s); }
+                if (!s.isEmpty()) stacks.add(s);
             }
             for (EquipmentSlot slot : EquipmentSlot.values()) {
                 ItemStack s = player.getItemBySlot(slot);
-                if (!s.isEmpty()) { set.add(s.getItem()); stacks.add(s); }
+                if (!s.isEmpty()) stacks.add(s);
             }
         }
+        // Whatever the server changes in the inventory comes as a new stack: the very same stacks are nothing new, and
+        // telling pieces of gear apart takes a moment.
+        if (carriedFor == category && sameObjects(stacks, carried)) return;
+        carried = stacks;
+        carriedFor = category;
+        Set<Item> set = new HashSet<>();
+        for (ItemStack s : stacks) set.add(s.getItem());
         haveItems = set;
         Set<Row> rows = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         if (category == Category.ARMOR || category == Category.WEAPONS) {
             for (ItemStack s : stacks) {
-                Row r = ItemIndex.pieceRow(category, s);
+                Row r = pieceRow(s);
                 if (r != null) rows.add(r);
             }
         }
         haveRows = rows;
+    }
+
+    private static boolean sameObjects(List<ItemStack> a, List<ItemStack> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) if (a.get(i) != b.get(i)) return false;
+        return true;
     }
 
     /** True when the player carries this row's item – armor, weapons and tools: a piece with the numbers of the row. */
@@ -507,7 +674,7 @@ public class BestInPackScreen extends Screen {
         if (guestPiece == null && !haveOnly) return List.of();
         List<Row> out = new ArrayList<>();
         if (guestPiece != null) {
-            Row guest = ItemIndex.pieceRow(category, guestPiece);
+            Row guest = pieceRow(guestPiece);
             if (guest != null && guest.own) out.add(guest);
         }
         if (haveOnly) {
@@ -575,23 +742,28 @@ public class BestInPackScreen extends Screen {
 
         // The mod column grows to fit the longest mod name in the table (capped), so names are not chopped.
         int modW = 52;
-        for (Row r : table.rows) modW = Math.max(modW, this.font.width(r.modName) + 6);
+        for (String mod : table.modNames()) {
+            modW = Math.max(modW, this.font.width(mod) + 6);
+            if (modW >= 96) break;
+        }
         modW = Math.min(modW, 96);
 
         // Every header must fit its label plus the sort arrow, so the arrow never gets clipped.
         int arrowW = this.font.width(ARROW_DOWN) + 1;
+        labels.clear();
+        for (Column c : table.columns) labels.put(c.key(), c.label().getString());
+        // The widest digit of the font stands for all of them: a column's numbers are known by their shapes ("00.0").
+        char digit = '0';
+        for (char d = '1'; d <= '9'; d++) if (this.font.width(String.valueOf(d)) > this.font.width(String.valueOf(digit))) digit = d;
         int[] widths = new int[scrolling.size()];
         for (int i = 0; i < scrolling.size(); i++) {
             Column c = scrolling.get(i);
             int base = c.kind() == Column.Kind.MOD ? modW : c.width();
-            int labelW = this.font.width(c.label().getString()) + HEADER_PAD + (c.sortable() ? arrowW : 0);
+            int labelW = this.font.width(labels.get(c.key())) + HEADER_PAD + (c.sortable() ? arrowW : 0);
             widths[i] = Math.max(base, labelW);
             if (c.kind() == Column.Kind.NUMBER) {
-                int col = table.columns.indexOf(c);
                 int valueW = 0;
-                for (Row r : table.rows) {
-                    if (r.hasValue(col)) valueW = Math.max(valueW, this.font.width(ItemIndex.fmtCompact(r.value(col), c.decimals())));
-                }
+                for (String shape : table.shapes(table.columns.indexOf(c))) valueW = Math.max(valueW, this.font.width(shape.replace('0', digit)));
                 widths[i] = Math.max(widths[i], valueW + 8);
             }
         }
@@ -630,10 +802,12 @@ public class BestInPackScreen extends Screen {
         scrollCols = scrolling;
         scrollX = new int[scrolling.size()];
         scrollW = new int[scrolling.size()];
+        scrollCol = new int[scrolling.size()];
         int sx = 0;
         for (int i = 0; i < scrolling.size(); i++) {
             scrollX[i] = sx;
             scrollW[i] = widths[i];
+            scrollCol[i] = table.columns.indexOf(scrolling.get(i));
             sx += scrollW[i];
         }
         clampScroll();
@@ -651,8 +825,10 @@ public class BestInPackScreen extends Screen {
 
     private void applyFilter() {
         visible.clear();
+        listedItems = 0;
+        restingAt = -1;
         if (table == null) return;
-        collectHave(Minecraft.getInstance()); // cheap, and keeps "Have" and the green names current
+        collectHave(Minecraft.getInstance()); // keeps "Have" and the green names current
 
         String raw = search == null ? "" : search.trim().toLowerCase(Locale.ROOT);
         List<String> terms = new ArrayList<>();
@@ -674,12 +850,17 @@ public class BestInPackScreen extends Screen {
         boolean masking = com.bestinpack.client.Discovery.active();
         boolean searching = !terms.isEmpty() || !mods.isEmpty() || !notTerms.isEmpty() || !notMods.isEmpty();
         knownCount = 0;
-        List<Row> listed = table.rows;
+        // Shown the way it is ranked, the list is in order already – all that is left to do is to pick the rows.
+        boolean natural = naturalOrder();
+        String view = rankView();
+        List<Row> ranked = natural ? table.order(view) : null;
+        List<Row> listed = ranked != null ? ranked : table.rows;
         List<Row> own = ownRows();
         if (!own.isEmpty()) {
-            listed = new ArrayList<>(table.rows.size() + own.size());
-            listed.addAll(table.rows);
-            listed.addAll(own);
+            List<Row> all = new ArrayList<>(listed.size() + own.size());
+            all.addAll(listed);
+            all.addAll(own);
+            listed = all;
         }
         for (Row r : listed) {
             if (haveOnly && !have(r)) continue;
@@ -709,12 +890,12 @@ public class BestInPackScreen extends Screen {
         }
 
         int col = sortCol >= 0 && sortCol < table.columns.size() ? sortCol : table.defaultSort;
-        java.util.Comparator<Row> order = table.tableComparator(col, sortDesc);
-        // "Best first" is the ranking itself: what the modpack placed on top (overrides.json) leads it.
-        boolean natural = naturalOrder();
-        String view = rankView();
-        if (natural) order = ItemIndex.pinsFirst(view).thenComparing(order);
-        rows.sort(order);
+        if (ranked == null || !own.isEmpty()) {
+            java.util.Comparator<Row> order = table.tableComparator(col, sortDesc);
+            // "Best first" is the ranking itself: what the modpack placed on top (overrides.json) leads it.
+            if (natural) order = ItemIndex.pinsFirst(view).thenComparing(order);
+            rows.sort(order);
+        }
 
         // Identical stats sort next to each other (the comparator covers every column), so one pass collapses them.
         Group current = null;
@@ -766,6 +947,7 @@ public class BestInPackScreen extends Screen {
                 visible.set(i, new Group(best, others));
             }
         }
+        for (Group g : visible) listedItems += g.size();
         discoveryVersion = com.bestinpack.client.Discovery.version();
         clampScroll();
     }
@@ -956,6 +1138,7 @@ public class BestInPackScreen extends Screen {
     @Override
     public void tick() {
         super.tick();
+        if (version != ItemIndex.version()) refresh();
         if (com.bestinpack.client.Discovery.active() && discoveryVersion != com.bestinpack.client.Discovery.version()) {
             applyFilter();
         }
@@ -999,9 +1182,10 @@ public class BestInPackScreen extends Screen {
         context.drawCenteredString(this.font, this.title, this.width / 2, 8, 0xFFFFFFFF);
 
         if (table == null) {
-            context.drawCenteredString(this.font, Component.translatable(Minecraft.getInstance().level != null
-                            ? "bestinpack.status.nofuel" : "bestinpack.status.noworld"),
-                    this.width / 2, this.height / 2, 0xFFAAAAAA);
+            Component why = Minecraft.getInstance().level == null ? Component.translatable("bestinpack.status.noworld")
+                    : !ItemIndex.ready() ? Component.translatable("bestinpack.status.ranking", Math.max(0, ItemIndex.progress()))
+                    : Component.translatable("bestinpack.status.nofuel");
+            context.drawCenteredString(this.font, why, this.width / 2, this.height / 2, 0xFFAAAAAA);
             return;
         }
 
@@ -1038,14 +1222,21 @@ public class BestInPackScreen extends Screen {
         int first = (int) (scroll / rowH);
         int yOff = (int) (scroll % rowH);
         int rowsOnScreen = (listEnd - listTop) / rowH + 2;
+        int rowCount = Math.max(0, Math.min(rowsOnScreen, visible.size() - first));
         Group hoveredGroup = null;
         boolean mouseInList = !draggingV && !draggingH
                 && mouseX >= panelLeft && mouseX < panelRight && mouseY >= listTop && mouseY < listEnd;
 
+        Set<Group> last = iconsBefore;
+        iconsBefore = iconsNow;
+        iconsNow = last;
+        iconsNow.clear();
+        newIconTime = 0;
+        iconsWaiting = 0;
+
         context.enableScissor(panelLeft, listTop, panelRight, listEnd);
-        for (int n = 0; n < rowsOnScreen; n++) {
+        for (int n = 0; n < rowCount; n++) {
             int idx = first + n;
-            if (idx >= visible.size()) break;
             Group g = visible.get(idx);
             int y = listTop + n * rowH - yOff;
             if (theme.zebra() && idx % 2 == 1) context.fill(panelLeft, y, panelRight, y + rowH, theme.rowAlt());
@@ -1059,18 +1250,19 @@ public class BestInPackScreen extends Screen {
                 context.fill(panelLeft, y, panelRight, y + rowH, (theme.sorted() & 0x00FFFFFF) | 0x30000000);
                 Gfx.outline(context, panelLeft, y, panelRight - panelLeft, rowH, theme.sorted());
             }
-            renderFrozenCells(context, g, idx + 1, y);
         }
+        for (int n = 0; n < rowCount; n++) renderIcons(context, visible.get(first + n), listTop + n * rowH - yOff);
+        Gfx.batched(context, () -> {
+            for (int n = 0; n < rowCount; n++) renderFrozenTexts(context, visible.get(first + n), first + n + 1, listTop + n * rowH - yOff);
+        });
         context.disableScissor();
 
         context.enableScissor(vx, listTop, vx + viewportW, listEnd);
-        for (int n = 0; n < rowsOnScreen; n++) {
-            int idx = first + n;
-            if (idx >= visible.size()) break;
-            int y = listTop + n * rowH - yOff;
-            renderScrollCells(context, visible.get(idx), y);
-        }
+        Gfx.batched(context, () -> {
+            for (int n = 0; n < rowCount; n++) renderScrollTexts(context, visible.get(first + n), first + n + 1, listTop + n * rowH - yOff);
+        });
         context.disableScissor();
+        if (iconsWaiting == 0 && newIconTime == 0) prepareIcons(first, rowCount);
 
         if (visible.isEmpty()) {
             Component empty = Component.translatable("bestinpack.status.empty");
@@ -1096,11 +1288,12 @@ public class BestInPackScreen extends Screen {
         }
 
         // Status line: just the number of items that match (grouped rows still count every item)
-        int totalItems = 0;
-        for (Group g : visible) totalItems += g.size();
+        int totalItems = listedItems;
         Component status;
         if (statusOverride != null && System.currentTimeMillis() < statusOverrideUntil) {
             status = statusOverride;
+        } else if (ItemIndex.progress() >= 0) {
+            status = Component.translatable("bestinpack.status.updating", ItemIndex.progress());
         } else if (config.onlyDiscovered && !com.bestinpack.client.Discovery.active()) {
             status = Component.translatable("bestinpack.status.creative", totalItems);
         } else if (com.bestinpack.client.Discovery.active()) {
@@ -1131,14 +1324,19 @@ public class BestInPackScreen extends Screen {
             } else if (cell.kind() == Column.Kind.NUMBER) {
                 int tableCol = table.columns.indexOf(cell);
                 Row head = hoveredGroup.head;
-                boolean set = marks && head.changed(tableCol);
+                boolean set = marks && head.changed(tableCol), withEnchantments = head.enchantedNumber(tableCol);
                 if (head.hasValue(tableCol) || set) {
                     double v = head.value(tableCol);
                     boolean shortened = head.hasValue(tableCol) && !ItemIndex.fmtCompact(v, cell.decimals()).equals(ItemIndex.fmt(v, cell.decimals()));
-                    if (shortened || set) {
+                    if (shortened || set || withEnchantments) {
                         List<Component> lines = new ArrayList<>();
                         lines.add(cell.label().copy().withStyle(ChatFormatting.GRAY));
                         if (shortened) lines.add(Component.literal(ItemIndex.fmtGrouped(v, cell.decimals())));
+                        if (withEnchantments) {
+                            lines.add(Component.translatable("bestinpack.tooltip.with", head.with).withStyle(ChatFormatting.AQUA));
+                            lines.add(Component.translatable("bestinpack.tooltip.without",
+                                    Double.isNaN(head.before[tableCol]) ? "–" : ItemIndex.fmt(head.before[tableCol], cell.decimals())).withStyle(ChatFormatting.GRAY));
+                        }
                         if (set) {
                             double game = head.game[tableCol];
                             lines.add(Component.translatable("bestinpack.tooltip.set").withStyle(ChatFormatting.LIGHT_PURPLE));
@@ -1256,7 +1454,7 @@ public class BestInPackScreen extends Screen {
         // their text starts – so headers line up with what is under them and the hover box frames the label.
         String arrow = sorted ? (sortDesc ? ARROW_DOWN : ARROW_UP) : "";
         int arrowW = sorted ? this.font.width(arrow) + 1 : 0;
-        String label = clip(c.label().getString(), w - HEADER_PAD - arrowW);
+        String label = clip(labels.getOrDefault(c.key(), ""), w - HEADER_PAD - arrowW);
         int labelW = this.font.width(label);
         boolean center = c.kind() == Column.Kind.NUMBER || c.kind() == Column.Kind.RANK;
         int tx = center ? x + (w - labelW - arrowW) / 2 : x + HEADER_PAD / 2 - 1;
@@ -1272,89 +1470,170 @@ public class BestInPackScreen extends Screen {
         return k == Column.Kind.NUMBER || k == Column.Kind.TEXT;
     }
 
-    /** {@code position} is the row's place in the list as it is shown right now (1 = top row). */
-    private void renderFrozenCells(GuiGraphics context, Group g, int position, int y) {
+    /** The texts of a line, worked out once. {@code position} is its place in the list as it is shown now (1 = top row). */
+    private Line line(Group g, int position) {
+        boolean known = isKnown(g);
+        if (g.line != null && g.line.known == known) return g.line;
         Row r = g.head;
+        Line l = new Line(known, scrollCols.size());
+        l.place = "#" + position;
+        l.placeW = this.font.width(l.place);
+        int nameW = 0;
+        for (int i = 0; i < frozenCols.size(); i++) if (frozenCols.get(i).kind() == Column.Kind.ITEM) nameW = frozenW[i] - 24;
+        if (!g.others.isEmpty()) {
+            l.count = "+" + g.others.size();
+            l.countW = this.font.width(l.count);
+            nameW -= l.countW + 4;
+        }
+        l.name = known ? clip(r.name, nameW) : "???";
+        for (int i = 0; i < scrollCols.size(); i++) {
+            Column c = scrollCols.get(i);
+            int col = scrollCol[i], w = scrollW[i];
+            String text = "–";
+            int color = theme.dim(), offset = 2;
+            switch (c.kind()) {
+                case MOD -> {
+                    String mod = r.modName;
+                    for (Row o : g.others) if (!o.modId.equals(r.modId)) { mod = I18n.get("bestinpack.group.various"); break; }
+                    text = known ? clip(mod, w - 4) : "???";
+                }
+                case NUMBER -> {
+                    text = r.cell(col, c.decimals());
+                    if (r.hasValue(col)) color = marks && r.changed(col) ? theme.mark() : r.enchantedNumber(col) ? theme.enchanted() : theme.text();
+                    offset = w - 3 - this.font.width(text);
+                }
+                case TEXT -> {
+                    String full = r.text(col);
+                    if (!known && c.key().equals("notes") && !full.isEmpty()) full = "???"; // mod text names the item
+                    if (!full.isEmpty()) {
+                        text = clip(full, w - 4);
+                        color = theme.muted();
+                    }
+                }
+                default -> text = "";
+            }
+            l.cells[i] = text;
+            l.offsets[i] = offset;
+            l.colors[i] = color;
+        }
+        g.line = l;
+        return l;
+    }
+
+    /** The icon of a line and what else is no text: the box of an item not discovered yet, the mark of a placed one. */
+    private void renderIcons(GuiGraphics context, Group g, int y) {
+        for (int i = 0; i < frozenCols.size(); i++) {
+            int x = frozenX[i];
+            if (frozenCols.get(i).kind() == Column.Kind.RANK) {
+                if (placedByPack(g.head)) context.fill(x, y + 2, x + 2, y + rowH - 2, theme.mark());
+            } else if (isKnown(g)) {
+                renderIcon(context, g, x + 2, y + 1);
+            } else {
+                context.fill(x + 3, y + 2, x + 17, y + 16, 0x60000000);
+                Gfx.outline(context, x + 3, y + 2, 14, 14, theme.dim());
+            }
+        }
+    }
+
+    /** The icon of a line – or nothing yet, when enough new icons were drawn in this frame. */
+    private void renderIcon(GuiGraphics context, Group g, int x, int y) {
+        if (iconsBefore.contains(g)) {
+            context.renderItem(g.head.stack, x, y);
+        } else if (newIconTime < NEW_ICONS_PER_FRAME) {
+            long start = System.nanoTime();
+            context.renderItem(g.head.stack, x, y);
+            newIconTime += System.nanoTime() - start;
+        } else {
+            iconsWaiting++;
+            return;
+        }
+        iconsNow.add(g);
+    }
+
+    /**
+     * While the list rests, the models of the icons that come next are loaded, a few in each frame: the rows below and
+     * above, then the tops of the other tabs and of the chips. When the player goes there, the icons are ready.
+     */
+    private void prepareIcons(int first, int rows) {
+        if (!Gfx.CAN_LOAD_ICONS) return;
+        if (first != restingAt) {
+            restingAt = first;
+            restingFrames = 0;
+            nextIcons = null;
+            return;
+        }
+        if (++restingFrames < 5) return;
+        if (nextIconsOwed > 0) {
+            nextIconsOwed -= NEXT_ICONS_PER_FRAME;
+            return;
+        }
+        if (nextIcons == null) nextIcons = likelyNext(first, Math.max(1, rows)).iterator();
+        if (!nextIcons.hasNext()) return;
+        long start = System.nanoTime(), took = 0;
+        while (nextIcons.hasNext() && took < NEXT_ICONS_PER_FRAME) {
+            Row r = nextIcons.next();
+            // pieces of one item can look different, everything else has one icon per item
+            if (prepared.add(r.variant ? r : r.item)) Gfx.loadIcon(r.stack);
+            took = System.nanoTime() - start;
+        }
+        nextIconsOwed = took - NEXT_ICONS_PER_FRAME;
+    }
+
+    private List<Row> likelyNext(int first, int rows) {
+        List<Row> out = new ArrayList<>();
+        for (int i = first + rows; i < Math.min(visible.size(), first + 5 * rows); i++) if (isKnown(visible.get(i))) out.add(visible.get(i).head);
+        for (int i = first - 1; i >= Math.max(0, first - 2 * rows); i--) if (isKnown(visible.get(i))) out.add(visible.get(i).head);
+        for (Category c : Category.values()) {
+            if (c == category) continue;
+            Table t = enchanted && ItemIndex.enchantedTable(c) != null ? ItemIndex.enchantedTable(c) : ItemIndex.table(c);
+            if (t != null) top(t, lastFacet.get(c), rows, out);
+        }
+        for (String f : table.facets()) if (!f.equals(facet)) top(table, f, rows, out);
+        return out;
+    }
+
+    /** The first lines of a view: rows with the same stats are one line. */
+    private static void top(Table t, String view, int lines, List<Row> out) {
+        List<Row> order = t.order(view == null ? "" : view);
+        if (order == null) return;
+        Row last = null;
+        for (Row r : order) {
+            if (last != null && last.sameStats(r)) continue;
+            if (lines-- == 0) return;
+            last = r;
+            if (com.bestinpack.client.Discovery.isKnown(r.item)) out.add(r);
+        }
+    }
+
+    private void renderFrozenTexts(GuiGraphics context, Group g, int position, int y) {
+        Row r = g.head;
+        Line line = line(g, position);
         int textY = y + (rowH - this.font.lineHeight) / 2 + 1;
         boolean have = have(r);
         if (!have) for (Row o : g.others) if (have(o)) { have = true; break; }
         boolean medals = medalsShown();
         for (int i = 0; i < frozenCols.size(); i++) {
-            Column c = frozenCols.get(i);
             int x = frozenX[i], w = frozenW[i];
-            if (c.kind() == Column.Kind.RANK) {
+            if (frozenCols.get(i).kind() == Column.Kind.RANK) {
                 int color = !medals ? theme.muted()
                         : position == 1 ? theme.gold() : position == 2 ? theme.silver() : position == 3 ? theme.bronze() : theme.muted();
-                String s = "#" + position;
-                text(context, s, x + w - 3 - this.font.width(s), textY, color);
-                if (placedByPack(r)) context.fill(x, y + 2, x + 2, y + rowH - 2, theme.mark());
-            } else if (!isKnown(g)) {
-                // undiscovered: no icon, no name
-                context.fill(x + 3, y + 2, x + 17, y + 16, 0x60000000);
-                Gfx.outline(context, x + 3, y + 2, 14, 14, theme.dim());
-                text(context, "?", x + 10 - this.font.width("?") / 2, textY, theme.dim());
-                int nameRight = x + w - 2;
-                if (!g.others.isEmpty()) {
-                    String count = "+" + g.others.size();
-                    int cw = this.font.width(count);
-                    text(context, count, nameRight - cw, textY, theme.dim());
-                }
-                text(context, "???", x + 22, textY, theme.dim());
-            } else {
-                context.renderItem(r.stack, x + 2, y + 1);
-                int nameRight = x + w - 2;
-                if (!g.others.isEmpty()) {
-                    String count = "+" + g.others.size();
-                    int cw = this.font.width(count);
-                    text(context, count, nameRight - cw, textY, theme.count());
-                    nameRight -= cw + 4;
-                }
-                String s = clip(r.name, nameRight - (x + 22));
-                text(context, s, x + 22, textY, have ? theme.have() : theme.text());
+                text(context, line.place, x + w - 3 - line.placeW, textY, color);
+                continue;
             }
+            if (line.count != null) text(context, line.count, x + w - 2 - line.countW, textY, line.known ? theme.count() : theme.dim());
+            if (!line.known) text(context, "?", x + 10 - this.font.width("?") / 2, textY, theme.dim()); // no icon, no name
+            text(context, line.name, x + 22, textY, !line.known ? theme.dim() : have ? theme.have() : theme.text());
         }
     }
 
-    private void renderScrollCells(GuiGraphics context, Group g, int y) {
-        Row r = g.head;
+    private void renderScrollTexts(GuiGraphics context, Group g, int position, int y) {
+        Line line = line(g, position);
         int textY = y + (rowH - this.font.lineHeight) / 2 + 1;
         int vx = viewportX();
         for (int i = 0; i < scrollCols.size(); i++) {
-            Column c = scrollCols.get(i);
-            int x = vx + scrollX[i] - (int) hScroll, w = scrollW[i];
-            if (x + w < vx || x > vx + viewportW) continue;
-            int tableCol = table.columns.indexOf(c);
-            switch (c.kind()) {
-                case MOD -> {
-                    if (!isKnown(g)) {
-                        text(context, "???", x + 2, textY, theme.dim());
-                        continue;
-                    }
-                    String mod = r.modName;
-                    if (!g.others.isEmpty()) {
-                        for (Row o : g.others) if (!o.modId.equals(r.modId)) { mod = I18n.get("bestinpack.group.various"); break; }
-                    }
-                    text(context, clip(mod, w - 4), x + 2, textY, theme.dim());
-                }
-                case NUMBER -> {
-                    if (!r.hasValue(tableCol)) {
-                        text(context, "–", x + w - 3 - this.font.width("–"), textY, theme.dim());
-                    } else {
-                        String s = ItemIndex.fmtCompact(r.value(tableCol), c.decimals());
-                        text(context, s, x + w - 3 - this.font.width(s), textY, marks && r.changed(tableCol) ? theme.mark() : theme.text());
-                    }
-                }
-                case TEXT -> {
-                    String s = r.text(tableCol);
-                    if (!isKnown(g) && c.key().equals("notes") && !s.isEmpty()) s = "???"; // mod text names the item
-                    if (s.isEmpty()) {
-                        text(context, "–", x + 2, textY, theme.dim());
-                    } else {
-                        text(context, clip(s, w - 4), x + 2, textY, theme.muted());
-                    }
-                }
-                default -> {}
-            }
+            int x = vx + scrollX[i] - (int) hScroll;
+            if (x + scrollW[i] < vx || x > vx + viewportW) continue;
+            text(context, line.cells[i], x + line.offsets[i], textY, line.colors[i]);
         }
     }
 
@@ -1525,7 +1804,8 @@ public class BestInPackScreen extends Screen {
     }
 
     private void onRowClicked(Row row, boolean usages) {
-        if (!RecipeViewers.show(row.stack, usages)) {
+        // The recipe of the item as it is made: an enchanted piece has none.
+        if (!RecipeViewers.show(row.plain != null ? row.plain.stack : row.stack, usages)) {
             setStatus(Component.translatable(RecipeViewers.available() != null ? "bestinpack.status.viewerbusy" : "bestinpack.status.noviewer"));
         }
     }
@@ -1673,7 +1953,8 @@ public class BestInPackScreen extends Screen {
 
     public boolean openRecipesForTest() {
         if (visible.isEmpty()) return false;
-        return RecipeViewers.show(visible.get(0).head.stack, false);
+        Row r = visible.get(0).head;
+        return RecipeViewers.show(r.plain != null ? r.plain.stack : r.stack, false);
     }
 
     public int visibleRowCountForTest() {
@@ -1694,7 +1975,7 @@ public class BestInPackScreen extends Screen {
 
     /** Self-test: where in the visible list the row of this very piece is, or -1. */
     public int pieceRowForTest(ItemStack piece) {
-        Row row = ItemIndex.pieceRow(category, piece);
+        Row row = pieceRow(piece);
         if (row == null) return -1;
         for (int i = 0; i < visible.size(); i++) if (holds(visible.get(i), piece.getItem(), row)) return i;
         return -1;
@@ -1760,10 +2041,45 @@ public class BestInPackScreen extends Screen {
         return details;
     }
 
+    /** Self-test: the switch for enchantments, clicked like the mouse would do it; false when the tab has none. */
+    public boolean clickEnchantedForTest() {
+        if (enchantButton == null) return false;
+        double[] c = widgetCenterForTest("enchanted");
+        clickForTest(c[0], c[1], com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
+        return true;
+    }
+
+    public boolean enchantedForTest() {
+        return enchantedShown();
+    }
+
+    /** Self-test: the icons of the lines on screen that were not drawn in the last frame. */
+    public int iconsWaitingForTest() {
+        return iconsWaiting;
+    }
+
+    /** Self-test: true once a list is shown (and not that the rankings are still being made). */
+    public boolean listForTest() {
+        return table != null;
+    }
+
+    public String sortedByForTest() {
+        return table == null ? null : table.columns.get(sortCol).key();
+    }
+
+    /** Self-test: a cell of a line as it is drawn. */
+    public String cellForTest(int rowIdx, String columnKey) {
+        if (table == null || rowIdx >= visible.size()) return null;
+        Line l = line(visible.get(rowIdx), rowIdx + 1);
+        for (int i = 0; i < scrollCols.size(); i++) if (scrollCols.get(i).key().equals(columnKey)) return l.cells[i];
+        return null;
+    }
+
     public double[] widgetCenterForTest(String which) {
         Button b = switch (which) {
             case "have" -> haveButton;
             case "details" -> detailsButton;
+            case "enchanted" -> enchantButton;
             default -> helpButton;
         };
         return new double[]{b.getX() + b.getWidth() / 2.0, b.getY() + b.getHeight() / 2.0};
@@ -1771,7 +2087,7 @@ public class BestInPackScreen extends Screen {
 
     @Override
     public void onClose() {
-        lastSort.put(category, new int[]{sortCol, sortDesc ? 1 : 0});
+        rememberSort();
         if (this.minecraft != null) com.bestinpack.client.Screens.set(parent);
     }
 

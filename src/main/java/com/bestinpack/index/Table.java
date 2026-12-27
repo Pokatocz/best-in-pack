@@ -27,6 +27,11 @@ public final class Table {
     private final Map<String, Set<String>> hidden = new HashMap<>();
     /** Facets whose rows differ in the facet column, so it stays visible (e.g. "Weapons": Sword/Axe/Spear). */
     private final Set<String> keepFacetColumn = new HashSet<>();
+    /** The rows of a view ("" = the whole tab, or a chip) in the order it is ranked, so that opening it sorts nothing. */
+    private final Map<String, List<Row>> order = new HashMap<>();
+    /** What the widest texts of the columns are found with: the shapes of the numbers, and the mod names. */
+    private final Map<Integer, Set<String>> shapes = new HashMap<>();
+    private final Set<String> modNames = new HashSet<>();
 
     public Table(Category category, List<Column> columns, int defaultSort) {
         this.category = category;
@@ -87,6 +92,45 @@ public final class Table {
 
     public String facetColumn() {
         return facetColumn;
+    }
+
+    void order(String view, List<Row> rows) {
+        order.put(view, rows);
+    }
+
+    /** The rows of a view in the order it is ranked, best first; null when that is not known. */
+    public List<Row> order(String view) {
+        return order.get(view);
+    }
+
+    /**
+     * Notes how wide the texts of a finished row can be. Each number is remembered by its shape, every digit as a 0
+     * ("00.0"): a column of a big pack has thousands of numbers but only a handful of shapes, so finding the width it
+     * needs does not mean measuring every row again whenever the columns are laid out.
+     */
+    void measure(Row r) {
+        modNames.add(r.modName);
+        for (int i = 0; i < columns.size(); i++) {
+            Column c = columns.get(i);
+            if (c.kind() != Column.Kind.NUMBER || !r.hasValue(i)) continue;
+            shapes.computeIfAbsent(i, k -> new HashSet<>()).add(shape(r.cell(i, c.decimals())));
+        }
+    }
+
+    private static String shape(String number) {
+        char[] out = number.toCharArray();
+        for (int i = 0; i < out.length; i++) if (out[i] >= '0' && out[i] <= '9') out[i] = '0';
+        return new String(out);
+    }
+
+    /** The shapes of the numbers in a column, see {@link #measure}. */
+    public Set<String> shapes(int column) {
+        return shapes.getOrDefault(column, Set.of());
+    }
+
+    /** The names of the mods the rows come from. */
+    public Set<String> modNames() {
+        return modNames;
     }
 
     public int indexOf(String key) {
