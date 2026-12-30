@@ -78,8 +78,8 @@ better. Best in Pack reads the real stats of every item in your game and puts th
 ⁴ NeoForge did not exist before 1.20.1.
 ⁵ Needs Forge 40.0.47 or newer on 1.18.2 and Forge 41.0.94 or newer on 1.19 (any Forge on the other versions).
 Fabric needs Fabric API. JEI, REI and EMI are optional. Before 1.20 not every viewer exists everywhere: Fabric 1.18
-and 1.18.1 only have REI, and EMI starts with 1.18.2 on Fabric and 1.19.2 on Forge. On 26.4 and 26.4.1 the mod works
-with JEI on Fabric and NeoForge; REI is not supported there yet, EMI is not out for it, and Forge has no recipe viewer yet.
+and 1.18.1 only have REI, and EMI starts with 1.18.2 on Fabric and 1.19.2 on Forge. On 26.4 and 26.4.1 there
+are JEI and REI for Fabric and NeoForge (REI needs Best in Pack 0.11.1), no EMI yet and no recipe viewer for Forge yet.
 
 ## Settings and modpacks
 
@@ -171,7 +171,8 @@ of the release JARs.
     installs: EMI 1.0.3 on Fabric and Forge 1.20, EMI 1.1.12 on Fabric and NeoForge 1.21, and the Forge file on
     NeoForge 1.20.1.
   - **REI** in separate runs on Fabric 1.20.1, 1.21.11 and 26.3 and NeoForge 1.20.4, 1.21.1 and 26.3
-    (`tools/smokerei.sh`).
+    (`tools/smokerei.sh`), and in real installs of Fabric and NeoForge 26.4 and 26.4.1 (`tools/prodself.sh`), where the
+    test also presses B over an item in REI's list, types into REI's search and hides an item in REI.
 - Every release JAR is started in a real Fabric, Forge or NeoForge install of every game version it covers
   (`tools/prodall.sh`, 69 combinations, including the Forge 1.20–1.20.1 JAR on NeoForge 1.20.1).
 - Fabric up to 1.21.11 and Forge up to 1.20.4 run remapped JARs: for 0.9.5 the whole in-game test also ran in real

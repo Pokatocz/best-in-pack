@@ -96,4 +96,5 @@ def loaders_for(era_name):
     out = ["fabric"]
     if any(v in FORGE for v in versions): out.append("forge")
     if any(v in NEOFORGE for v in versions): out.append("neoforge")
-    return out
+    only = os.environ.get("ONLY", "").split()   # a release of some files only: ONLY="fabric-26.4-26.4.1 neoforge-26.4-26.4.1"
+    return [l for l in out if not only or "%s-%s" % (l, era_name) in only]

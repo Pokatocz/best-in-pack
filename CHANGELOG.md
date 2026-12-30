@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.1 – REI on Minecraft 26.4
+- REI works on Minecraft 26.4 and 26.4.1 (Fabric and NeoForge): click a row to see how to craft the item, right-click to
+  see what it is used for, press B over an item in REI's list to open its row. Items hidden in REI are left out of the
+  rankings.
+- Only the Fabric and NeoForge files for 26.4 – 26.4.1 are new. Nothing changed for the other versions, their files stay
+  at 0.11.0.
+
 ## 0.11.0 – a tidier screen, choose the enchantments, edit the config live
 - Fewer buttons: the types (helmets, boots, pickaxes…) are pictures beside the search box, and **Have**, **Details**,
   **Enchanted** and the help moved into one small menu, **Options**. Tabs, search box and table are in line now, and

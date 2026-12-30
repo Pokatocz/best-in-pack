@@ -117,5 +117,9 @@
  "26.3": {
   "fabric": "rKsAE6bX|26.3.824+fabric",
   "neoforge": "uwE0PJmc|26.3.824+neoforge"
+ },
+ "26.4": {
+  "fabric": "xV4m3YdH|26.4.827+fabric",
+  "neoforge": "sqdaRdMs|26.4.827+neoforge"
  }
 }

@@ -1,5 +1,5 @@
 """Collect the built JARs into dist/ with clear names and zip the sources.
-Usage: package.py"""
+Usage: package.py      – with ONLY="<loader>-<era> ..." only those files; what is in dist/ from other releases stays"""
 import os, shutil, sys, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from targets import ERAS, loaders_for
@@ -10,8 +10,8 @@ DIST = os.path.join(ROOT, "dist")
 
 
 def main():
-    shutil.rmtree(DIST, ignore_errors=True)
-    os.makedirs(DIST)
+    if not os.environ.get("ONLY"): shutil.rmtree(DIST, ignore_errors=True)
+    os.makedirs(DIST, exist_ok=True)
     found = []
     for loader in ("fabric", "forge", "neoforge"):
         for name, _compile, _versions in ERAS:

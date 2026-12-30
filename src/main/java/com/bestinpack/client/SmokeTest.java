@@ -82,6 +82,7 @@ public final class SmokeTest {
                 case 7 -> emiPanel(client);
                 case 8 -> creativeSearch(client);
                 case 9 -> recipeBookSearch(client);
+                case 10 -> reiPanel(client);
                 default -> {}
             }
         } catch (Throwable t) {
@@ -225,6 +226,11 @@ public final class SmokeTest {
                 check(now != null && now.getClass().getName().startsWith("dev.emi.emi.screen."), "the row click opened EMI's recipe screen");
                 check(RecipeViewers.isRecipeKey(InputConstants.KEY_R, 0) && RecipeViewers.isUsesKey(InputConstants.KEY_U, 0)
                         && !RecipeViewers.isRecipeKey(InputConstants.KEY_U, 0), "EMI's recipe and uses keys (R, U) are recognised");
+            }
+            if ("REI".equals(RecipeViewers.available())) {
+                check(now != null && now.getClass().getName().startsWith("me.shedaniel.rei."), "the row click opened REI's recipe screen");
+                check(RecipeViewers.isRecipeKey(InputConstants.KEY_R, 0) && RecipeViewers.isUsesKey(InputConstants.KEY_U, 0)
+                        && !RecipeViewers.isRecipeKey(InputConstants.KEY_U, 0), "REI's recipe and uses keys (R, U) are recognised");
             }
             shot(client, "smoke_viewer");
             Screens.set(null);
@@ -551,6 +557,10 @@ public final class SmokeTest {
             phase = 7;   // stay in survival: its inventory leaves room for EMI's item panel
             return;
         }
+        if ("REI".equals(RecipeViewers.available())) {
+            phase = 10;  // the same for REI's
+            return;
+        }
         var server = client.getSingleplayerServer();
         if (server != null) {
             server.execute(() -> server.getPlayerList().getPlayers().forEach(p -> p.setGameMode(net.minecraft.world.level.GameType.CREATIVE)));
@@ -821,6 +831,167 @@ public final class SmokeTest {
                 //#else
                 Class.forName("dev.emi.emi.api.EmiApi").getMethod("setSearchText", String.class).invoke(null, "");
                 //#endif
+            } catch (Throwable ignored) {}
+            Screens.set(null);
+            var server = client.getSingleplayerServer();
+            if (server != null) {
+                server.execute(() -> server.getPlayerList().getPlayers().forEach(p -> p.setGameMode(net.minecraft.world.level.GameType.CREATIVE)));
+            }
+            phase = 8;
+            ticks = 0;
+        }
+    }
+
+    // ------------------------------------------------------------------ REI (by name for the same reason)
+
+    private static Object rei(String type, String method, Object on) throws ReflectiveOperationException {
+        return Class.forName("me.shedaniel.rei.api." + type).getMethod(method).invoke(on);
+    }
+
+    private static Object reiRuntime() throws ReflectiveOperationException {
+        return rei("client.REIRuntime", "getInstance", null);
+    }
+
+    /** REI's search box. */
+    private static Object reiSearch() throws ReflectiveOperationException {
+        return rei("client.REIRuntime", "getSearchTextField", reiRuntime());
+    }
+
+    private static String reiSearchText() throws ReflectiveOperationException {
+        return String.valueOf(rei("client.gui.widgets.TextField", "getText", reiSearch()));
+    }
+
+    private static void reiSetSearch(String text, boolean focused) throws ReflectiveOperationException {
+        Class<?> field = Class.forName("me.shedaniel.rei.api.client.gui.widgets.TextField");
+        field.getMethod("setText", String.class).invoke(reiSearch(), text);
+        field.getMethod("setFocused", boolean.class).invoke(reiSearch(), focused);
+    }
+
+    /** Centre (GUI pixels) of the cell in REI's list that shows the item, or null. */
+    private static int[] findInRei(net.minecraft.world.item.Item item) throws ReflectiveOperationException {
+        Object overlay = ((java.util.Optional<?>) rei("client.REIRuntime", "getOverlay", reiRuntime())).orElse(null);
+        Object list = overlay == null ? null : rei("client.overlay.ScreenOverlay", "getEntryList", overlay);
+        if (!(list instanceof net.minecraft.client.gui.components.events.ContainerEventHandler cells)) return null;
+        Class<?> slot = Class.forName("me.shedaniel.rei.api.client.gui.widgets.Slot");
+        for (Object cell : cells.children()) {
+            if (!slot.isInstance(cell)) continue;
+            Object value = rei("common.entry.EntryStack", "getValue", rei("client.gui.widgets.Slot", "getCurrentEntry", cell));
+            if (!(value instanceof ItemStack s) || s.getItem() != item) continue;
+            Object box = rei("client.gui.widgets.WidgetWithBounds", "getBounds", cell);
+            return new int[]{((Number) box.getClass().getMethod("getCenterX").invoke(box)).intValue(),
+                    ((Number) box.getClass().getMethod("getCenterY").invoke(box)).intValue()};
+        }
+        return null;
+    }
+
+    /** Takes the item out of REI's list, or puts it back, like a modpack's script. */
+    private static void reiSetHidden(ItemStack stack, boolean hidden) throws ReflectiveOperationException {
+        Class<?> type = Class.forName("me.shedaniel.rei.api.client.registry.entry.EntryRegistry");
+        Object registry = type.getMethod("getInstance").invoke(null);
+        Object entry = Class.forName("me.shedaniel.rei.api.common.util.EntryStacks").getMethod("of", ItemStack.class).invoke(null, stack);
+        type.getMethod(hidden ? "removeEntry" : "addEntry", Class.forName("me.shedaniel.rei.api.common.entry.EntryStack")).invoke(registry, entry);
+        type.getMethod("refilter").invoke(registry);
+    }
+
+    private static int[] reiAt;
+    private static int reiFound = -1, reiPressed = -1, reiAsked = -1;
+
+    /**
+     * REI's item list next to the survival inventory: the open key over an item there jumps to its row, what leaves
+     * REI's list leaves the rankings (and comes back), and a B typed into REI's search stays a letter.
+     */
+    private static void reiPanel(Minecraft client) {
+        ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
+        boolean done = false;
+        try {
+            if (ticks == 1) Screens.set(new InventoryScreen(client.player));
+            if (ticks == 10) reiSetSearch("diamond sword", false);
+            // REI searches on its own threads: look for the sword for up to 15 s.
+            if (ticks >= 20 && reiAt == null && ticks % 10 == 0) {
+                reiAt = findInRei(Items.DIAMOND_SWORD);
+                if (reiAt != null) {
+                    log("REI shows the Diamond Sword at " + reiAt[0] + "," + reiAt[1] + " after " + ticks + " ticks");
+                    hover(client, reiAt[0], reiAt[1]);
+                    reiFound = ticks;
+                } else if (ticks >= 300) {
+                    check(false, "Diamond Sword found in REI's item list");
+                    done = true;
+                }
+            }
+            if (reiFound > 0 && ticks == reiFound + 10) fixHover(client);
+            if (reiFound > 0 && reiPressed < 0 && ticks >= reiFound + 20) {
+                // slow software rendering: wait (up to 5 s) until REI itself reports the sword under the real pointer
+                Screen inv = Screens.current();
+                ItemStack hovered = inv == null ? ItemStack.EMPTY : com.bestinpack.compat.HoveredItem.get(inv);
+                boolean ready = hovered.getItem() == Items.DIAMOND_SWORD;
+                if (ready && !shiftLook(client, "smoke_rei_shift")) {
+                    // the tooltip with Shift held is being photographed
+                } else if (ready || ticks >= reiFound + 120) {
+                    releaseShift();
+                    log("hovered in REI after " + (ticks - reiFound) + " ticks: " + hovered.getItem());
+                    check(ready, "REI reports the item under the mouse (Diamond Sword)");
+                    shot(client, "smoke_rei_panel");
+                    int key = BestInPackClient.openKey == null ? InputConstants.KEY_B : Keys.code(BestInPackClient.openKey.saveString());
+                    boolean used = inv != null && BestInPackClient.onScreenKey(inv, key, 0);
+                    Screen now = Screens.current();
+                    log("open key over REI's list used=" + used + " -> " + (now == null ? "none" : now.getClass().getSimpleName()));
+                    check(now instanceof BestInPackScreen, "open key works over REI's item list");
+                    if (now instanceof BestInPackScreen sc) {
+                        List<String> rows = sc.firstNamesForTest(60);
+                        check(rows.stream().anyMatch(r -> r.startsWith("Diamond Sword")), "jumped to the item hovered in REI (Diamond Sword)");
+                    }
+                    reiPressed = ticks;
+                }
+            }
+            if (reiPressed > 0 && ticks == reiPressed + 20) {
+                shot(client, "smoke_rei_jump");
+                check(RecipeViewers.hidingReady() && !RecipeViewers.isHidden(sword), "REI lists the Diamond Sword (not hidden)");
+                check(!ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty(), "Diamond Sword is ranked with REI installed");
+                reiSetHidden(sword, true);
+            }
+            if (reiPressed > 0 && ticks == reiPressed + 50) {
+                ItemIndex.ensureBuilt(client.level, client.player);
+                check(RecipeViewers.isHidden(sword), "an item that is not in REI's list counts as hidden");
+                check(ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty() && ItemIndex.ranksFor(sword).isEmpty() && rowOf(sword) == null,
+                        "an item hidden in REI leaves the rankings, also as the piece in the player's hand");
+                reiSetHidden(sword, false);
+            }
+            if (reiPressed > 0 && ticks == reiPressed + 80) {
+                ItemIndex.ensureBuilt(client.level, client.player);
+                check(!RecipeViewers.isHidden(sword) && !ItemIndex.ranksFor(Items.DIAMOND_SWORD).isEmpty() && !ItemIndex.ranksFor(sword).isEmpty(),
+                        "shown again in REI, it is ranked again");
+                boolean uses = RecipeViewers.show(sword, true);
+                Screen shown = Screens.current();
+                check(uses && shown != null && shown.getClass().getName().startsWith("me.shedaniel.rei."), "REI shows what the Diamond Sword is used for");
+                shot(client, "smoke_rei_uses");
+                Screens.set(new InventoryScreen(client.player));
+            }
+            if (reiPressed > 0 && ticks == reiPressed + 100) {
+                reiSetSearch("", true);
+                xdotool("key", "b");
+                reiAsked = ticks;
+            }
+            if (reiAsked > 0 && ticks > reiAsked) {
+                // The key takes a while with slow software rendering: wait for it to land somewhere (max 5 s).
+                String text = reiSearchText();
+                Screen now = Screens.current();
+                if (!text.isEmpty() || now instanceof BestInPackScreen || ticks >= reiAsked + 100) {
+                    log("REI search after typing B = '" + text + "' after " + (ticks - reiAsked) + " ticks, screen = "
+                            + (now == null ? "none" : now.getClass().getSimpleName()));
+                    check(!(now instanceof BestInPackScreen), "typing B in REI's search does not open Best in Pack");
+                    check(text.toLowerCase(java.util.Locale.ROOT).contains("b"), "the B reached REI's search box");
+                    done = true;
+                }
+            }
+        } catch (Throwable t) {
+            log("REI panel test failed: " + t);
+            check(false, "REI panel test ran (" + t + ")");
+            done = true;
+        }
+        if (done) {
+            releaseShift();
+            try {
+                reiSetSearch("", false);
             } catch (Throwable ignored) {}
             Screens.set(null);
             var server = client.getSingleplayerServer();
