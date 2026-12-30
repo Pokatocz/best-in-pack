@@ -14,7 +14,7 @@ Press <b>B</b> and see every item from every mod, ranked.</p>
 Big modpacks add hundreds of swords, chestplates, foods and fuels – and nothing tells you which one is actually
 better. Best in Pack reads the real stats of every item in your game and puts them in sortable tables.
 
-![Weapons & Tools in a pack with 230 mods](docs/screenshots/weapons.jpg)
+![Weapons & Tools with 230 mods installed](docs/screenshots/weapons.jpg)
 
 ## Features
 
@@ -39,7 +39,7 @@ better. Best in Pack reads the real stats of every item in your game and puts th
 
 ## Screenshots
 
-*NeoTech Reborn, a pack with 230 mods (NeoForge 1.21.1)*
+*230 mods of the modpack NeoTech Reborn (NeoForge 1.21.1)*
 
 | | |
 |---|---|
@@ -78,7 +78,8 @@ better. Best in Pack reads the real stats of every item in your game and puts th
 ⁴ NeoForge did not exist before 1.20.1.
 ⁵ Needs Forge 40.0.47 or newer on 1.18.2 and Forge 41.0.94 or newer on 1.19 (any Forge on the other versions).
 Fabric needs Fabric API. JEI, REI and EMI are optional. Before 1.20 not every viewer exists everywhere: Fabric 1.18
-and 1.18.1 only have REI, and EMI starts with 1.18.2 on Fabric and 1.19.2 on Forge.
+and 1.18.1 only have REI, and EMI starts with 1.18.2 on Fabric and 1.19.2 on Forge. On 26.4 and 26.4.1 the mod works
+with JEI on Fabric and NeoForge; REI is not supported there yet, EMI is not out for it, and Forge has no recipe viewer yet.
 
 ## Settings and modpacks
 
