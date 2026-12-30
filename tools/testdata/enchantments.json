@@ -1,0 +1,159 @@
+{
+ "plating": {
+  "exclusive_set": "minecraft:protection",
+  "supported_items": "#minecraft:enchantable/armor",
+  "slots": [
+   "armor"
+  ],
+  "effects": {
+   "minecraft:attributes": [
+    {
+     "id": "bestinpacktest:plating",
+     "attribute": "minecraft:generic.armor",
+     "amount": 5,
+     "operation": "add_value"
+    }
+   ]
+  }
+ },
+ "big_one": {
+  "supported_items": "#minecraft:enchantable/weapon",
+  "slots": [
+   "mainhand"
+  ],
+  "effects": {
+   "minecraft:damage": [
+    {
+     "effect": {
+      "type": "minecraft:add",
+      "value": 5
+     }
+    }
+   ]
+  },
+  "exclusive_set": [
+   "bestinpacktest:small_one",
+   "bestinpacktest:small_two"
+  ]
+ },
+ "small_one": {
+  "supported_items": "#minecraft:enchantable/weapon",
+  "slots": [
+   "mainhand"
+  ],
+  "effects": {
+   "minecraft:damage": [
+    {
+     "effect": {
+      "type": "minecraft:add",
+      "value": 3
+     }
+    }
+   ]
+  }
+ },
+ "small_two": {
+  "supported_items": "#minecraft:enchantable/weapon",
+  "slots": [
+   "mainhand"
+  ],
+  "effects": {
+   "minecraft:damage": [
+    {
+     "effect": {
+      "type": "minecraft:add",
+      "value": 3
+     }
+    }
+   ]
+  }
+ },
+ "big_two": {
+  "supported_items": "#minecraft:enchantable/weapon",
+  "slots": [
+   "mainhand"
+  ],
+  "effects": {
+   "minecraft:damage": [
+    {
+     "effect": {
+      "type": "minecraft:add",
+      "value": 5
+     }
+    }
+   ]
+  },
+  "exclusive_set": [
+   "bestinpacktest:small_three",
+   "bestinpacktest:small_four"
+  ]
+ },
+ "small_three": {
+  "supported_items": "#minecraft:enchantable/weapon",
+  "slots": [
+   "mainhand"
+  ],
+  "effects": {
+   "minecraft:damage": [
+    {
+     "effect": {
+      "type": "minecraft:add",
+      "value": 3
+     }
+    }
+   ]
+  }
+ },
+ "small_four": {
+  "supported_items": "#minecraft:enchantable/weapon",
+  "slots": [
+   "mainhand"
+  ],
+  "effects": {
+   "minecraft:damage": [
+    {
+     "effect": {
+      "type": "minecraft:add",
+      "value": 3
+     }
+    }
+   ]
+  }
+ },
+ "hunter": {
+  "supported_items": "#minecraft:enchantable/weapon",
+  "slots": [
+   "mainhand"
+  ],
+  "effects": {
+   "minecraft:damage": [
+    {
+     "effect": {
+      "type": "minecraft:add",
+      "value": 1
+     },
+     "requirements": {
+      "condition": "minecraft:entity_properties",
+      "entity": "this",
+      "predicate": {
+       "type": "minecraft:allay"
+      }
+     }
+    },
+    {
+     "effect": {
+      "type": "minecraft:add",
+      "value": 8
+     },
+     "requirements": {
+      "condition": "minecraft:entity_properties",
+      "entity": "this",
+      "predicate": {
+       "type": "minecraft:zombie"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

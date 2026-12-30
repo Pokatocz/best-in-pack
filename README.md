@@ -14,18 +14,22 @@ Press <b>B</b> and see every item from every mod, ranked.</p>
 Big modpacks add hundreds of swords, chestplates, foods and fuels – and nothing tells you which one is actually
 better. Best in Pack reads the real stats of every item in your game and puts them in sortable tables.
 
-![Armor tab in All the Mods 10](docs/screenshots/armor.jpg)
+![Weapons & Tools in a pack with 230 mods](docs/screenshots/weapons.jpg)
 
 ## Features
 
 - **Four tabs** – Food, Armor, Weapons & Tools, Fuel – with every item from every mod, sorted by what matters
   (DPS, armor and toughness, hunger and saturation, burn time…). Click any column to sort by it.
+- **One type at a time** – click the picture of a helmet, boots, a pickaxe… beside the search box.
 - **Search** by name, `@mod` to show one mod, `-word` to leave things out.
-- **Details** shows every stat, including special bonuses like flight or damage immunity.
-- **Enchanted** shows armor, weapons and tools with the best enchantments on every piece – damage with Sharpness,
-  how much a chestplate blocks with Protection, how fast a pickaxe mines with Efficiency.
-- **Have** shows only the items in your inventory – items you have are green in every list. Your own gear (built
-  from parts, or with a bonus of its own) shows with its real stats.
+- **Options** – a small menu for the rest:
+  - **Only items I have** shows what is in your inventory – items you have are green in every list. Your own gear
+    (built from parts, or with a bonus of its own) shows with its real stats.
+  - **All columns** shows every stat, including special bonuses like flight or damage immunity.
+  - **Best enchantments** shows armor, weapons and tools with the best enchantments on every piece – damage with
+    Sharpness, how much a chestplate blocks with Protection, how fast a pickaxe mines with Efficiency. The line under
+    it opens a list where you choose which enchantments count and at which level – for weapons also Smite and others
+    that only work sometimes.
 - **Shift tooltip rank** – hold Shift over any item: *Best in Pack: #2 of 14 weapons (by DPS)*. Armor, weapons
   and tools are ranked by the stats of that very piece.
 - **Jump to an item** – hover an item in your inventory, JEI, REI or EMI and press B to open its row.
@@ -35,13 +39,14 @@ better. Best in Pack reads the real stats of every item in your game and puts th
 
 ## Screenshots
 
-*All the Mods 10 (NeoForge 1.21.1)*
+*NeoTech Reborn, a pack with 230 mods (NeoForge 1.21.1)*
 
 | | |
 |---|---|
-| ![Weapons & Tools](docs/screenshots/weapons.jpg) | ![Food](docs/screenshots/food.jpg) |
-| ![Fuel](docs/screenshots/fuel.jpg) | ![Armor with Details](docs/screenshots/details.jpg) |
-| ![Have – only items in your inventory](docs/screenshots/have.jpg) | ![Shift tooltip rank](docs/screenshots/tooltip.png) |
+| ![The menu under Options](docs/screenshots/options.jpg) | ![The list of enchantments that count](docs/screenshots/enchantments.jpg) |
+| ![Armor](docs/screenshots/armor.jpg) | ![Armor with all columns](docs/screenshots/details.jpg) |
+| ![Food](docs/screenshots/food.jpg) | ![Fuel](docs/screenshots/fuel.jpg) |
+| ![Only the items in your inventory](docs/screenshots/have.jpg) | ![Shift tooltip rank](docs/screenshots/tooltip.png) |
 
 ## Which file do I need?
 
@@ -77,13 +82,18 @@ and 1.18.1 only have REI, and EMI starts with 1.18.2 on Fabric and 1.19.2 on For
 
 ## Settings and modpacks
 
-Everything lives in `config/bestinpack/` – `bestinpack.json` is explained in the `README.txt` next to it.
+Everything lives in `config/bestinpack/` – `bestinpack.json` is explained in the `README.txt` next to it. Edits count
+as soon as you save a file: keep the screen open beside your editor and watch what changes.
 
 - **Different default key for your modpack:** `"openKey": "N"` (also `"F6"`, `"left alt"`, `"none"`). It is used
-  by new installs and by "Reset" in Controls; players can still change their key in Minecraft's Controls.
+  by new installs and by "Reset" in Controls; players can still change their key in Minecraft's Controls. (The only
+  setting that needs a restart of the game.)
 - `welcomeMessage` / `keyConflictWarning` switch off the two chat messages.
 - `hiddenMods` / `hiddenItems` leave things out of the rankings; items hidden in JEI, REI or EMI are left out too.
 - Only items that are in the creative inventory are ranked (like JEI); `onlyCreativeItems: false` ranks everything.
+- `enchantments` is what is set under **Options** in the game, for example
+  `{"minecraft:smite": "on", "minecraft:sharpness": 3}`: `"on"` (at the highest level of the pack), `"off"` or a level.
+  What is not named counts when it always works. Armor only has those that always work.
 
 ### Your own numbers and order (`overrides.json`)
 
@@ -116,8 +126,9 @@ combos, late-game gear – a modpack can set them itself in `config/bestinpack/o
 - **`showMarks`** – `true` (default): players see what the pack set – the number in another colour, "Set by the
   modpack" in the tooltips. `false`: it looks like every other number.
 
-Items of mods that are not installed are skipped. Mistakes in the file are named in the log (`overrides.json: …`)
-and the rest of the file still applies. Changes apply the next time the screen is opened.
+Items of mods that are not installed are skipped. Mistakes in the file are named on the screen and in the log
+(`overrides.json: …`), and the rest of the file still applies. A file that cannot be read at all – a comma that is
+missing, a bracket too early – changes nothing until it is right, and is never written over.
 
 ## Bugs and ideas
 
@@ -140,15 +151,16 @@ tools/buildall.sh neoforge
 Requirements: Python 3, JDK 21 (plus JDK 17 for 1.18–1.20.4 and JDK 25 for 26.x), Gradle 9.5+ (Fabric: Gradle 9.8+
 running on JDK 25; Forge 1.18–1.20.4 and NeoForge 1.20.2: Gradle 8.14, set as `GRADLE8`).
 `tools/smoke.sh` runs the automatic in-game test used before every release, `tools/jarcheck.py` checks the finished
-JARs and `tools/prodcheck.sh` starts one in a real Fabric, Forge or NeoForge install. The self-test class is left
-out of the release JARs.
+JARs and `tools/prodcheck.sh` starts one in a real Fabric, Forge or NeoForge install. `tools/enchanttest.sh` tests
+the choice of the best enchantments with some made for it that do not go together. The self-test classes are left out
+of the release JARs.
 
 ## How a release is tested
 
 - Every reference the JARs make to Minecraft and the loader is resolved against each game version they cover
   (`tools/verifyall.sh`, 68 loader/version combinations).
 - Every build runs the automatic in-game test on the newest version of its range (`tools/smokeall.sh`, 38 builds):
-  chat messages, the key, every tab, search, sorting, Details, B over an inventory item, the tooltip rank.
+  chat messages, the key, every tab, search, sorting, the menu, B over an inventory item, the tooltip rank.
 - The click on a row that opens the recipe is tested with each recipe viewer:
   - **JEI** in the 28 builds for which a JEI release exists for that loader and game version (the other 10 run
     without a recipe viewer). Forge 1.20 – 1.20.4 cannot load JEI in a development run, so those three are tested

@@ -3,11 +3,8 @@ package com.bestinpack.config;
 import com.bestinpack.BestInPack;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import com.google.gson.stream.JsonReader;
 
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -86,8 +83,12 @@ public final class Overrides {
     public final List<String> problems = new ArrayList<>();
     /** Changes with the content of the file – a different one means the rankings have to be made again. */
     private String signature = "";
+    /** The file is no JSON. */
+    private boolean unreadable;
 
     private static Overrides instance;
+    /** How the file looked when it was last read ({@link Config#look}). */
+    static String known = "";
 
     public static Path path() {
         return Config.dir().resolve("overrides.json");
@@ -102,6 +103,24 @@ public final class Overrides {
     public static Overrides reload() {
         instance = load();
         return instance;
+    }
+
+    /** Makes sure the file is there to be edited. Deleting it means that nothing is set any more. */
+    public static void ensureFile() {
+        if (instance == null || !Files.exists(path())) reload();
+    }
+
+    /**
+     * Reads the file after it was edited. One that cannot be read leaves the numbers and places as they were, and is
+     * named; the rankings are not made without them in between.
+     */
+    static void takeOver() {
+        Overrides before = get(), now = load();
+        if (!now.unreadable) instance = now;
+        else if (!known.isEmpty()) {   // otherwise it is asked for again
+            before.problems.clear();
+            before.problems.addAll(now.problems);
+        }
     }
 
     public String signature() {
@@ -133,28 +152,25 @@ public final class Overrides {
     private static Overrides load() {
         Overrides o = new Overrides();
         Path p = path();
-        String text;
         try {
             if (!Files.exists(p)) {
                 Files.createDirectories(p.getParent());
                 Files.writeString(p, TEMPLATE);
             }
-            text = Files.readString(p);
         } catch (IOException e) {
-            BestInPack.LOGGER.warn("Could not read {}", p, e);
+            BestInPack.LOGGER.warn("Could not write {}", p, e);
             return o;
         }
-        o.signature = text; // the text itself: a length and a hash can be the same for two files
+        known = Config.look(p);
         JsonObject json;
         try {
-            JsonReader reader = new JsonReader(new StringReader(text));
-            reader.setLenient(true);
-            JsonElement root = JsonParser.parseReader(reader);
-            if (!root.isJsonObject()) throw new IllegalStateException("not a JSON object");
-            json = root.getAsJsonObject();
+            o.signature = Files.readString(p); // the text itself: a length and a hash can be the same for two files
+            json = SettingsFile.parse(o.signature);
         } catch (Exception e) {
             // The author's file is left as it is – it is theirs to fix.
-            o.problem("the file cannot be read (" + firstLine(e.getMessage()) + ")");
+            if (Config.again(e)) known = "";
+            o.unreadable = true;
+            o.problem(Config.cannotBeRead(e));
             return o;
         }
         for (String key : json.keySet()) {
@@ -178,12 +194,6 @@ public final class Overrides {
     private void problem(String what) {
         problems.add(what);
         BestInPack.LOGGER.warn("overrides.json: {}", what);
-    }
-
-    private static String firstLine(String s) {
-        if (s == null) return "?";
-        int nl = s.indexOf('\n');
-        return nl < 0 ? s : s.substring(0, nl);
     }
 
     private static boolean readBool(Overrides o, JsonElement e) {

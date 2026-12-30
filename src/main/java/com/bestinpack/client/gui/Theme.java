@@ -17,6 +17,39 @@ record Theme(
         int panel, int panelBorder, int headerBg, int rowAlt, int hover, int gridLine, int separator,
         int track, int thumb, int thumbActive
 ) {
+    /** The background of a small window over the table (nothing shows through), and its edge. */
+    int window() {
+        return switch (style) {
+            case VANILLA, COMPACT, BOOK -> panel;
+            default -> 0xFF14141A;
+        };
+    }
+
+    int windowBorder() {
+        return switch (style) {
+            case VANILLA -> 0xFF000000;
+            case COMPACT -> 0xFF6A6A6A;
+            case BOOK -> panelBorder;
+            default -> 0xFFA0A0A0;
+        };
+    }
+
+    /** A line of such a window under the mouse. */
+    int windowHover() {
+        return switch (style) {
+            case VANILLA, BOOK -> 0x24000000;
+            default -> 0x28FFFFFF;
+        };
+    }
+
+    /** A level that is higher than this pack goes. */
+    int over() {
+        return switch (style) {
+            case VANILLA, BOOK -> 0xFFB84300;
+            default -> 0xFFFF9A5C;
+        };
+    }
+
     static Theme of(Config.Style style) {
         return switch (style) {
             case VANILLA -> new Theme(style, 18, false, true, false, false,

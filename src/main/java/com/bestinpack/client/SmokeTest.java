@@ -59,6 +59,7 @@ public final class SmokeTest {
     private static void tick() {
         Minecraft client = Minecraft.getInstance();
         ticks++;
+        checkHover();
         try {
             switch (phase) {
                 case 0 -> waitForWorld(client);
@@ -71,6 +72,9 @@ public final class SmokeTest {
                     else if (!edgesDone) edges(client);
                     else if (!smoothDone) smooth(client);
                     else if (!enchantedDone) enchanted(client);
+                    else if (!menuDone) menu(client);
+                    else if (!choiceDone) choice(client);
+                    else if (!editsDone) edits(client);
                     else finish(client);
                 }
                 case 5 -> survival(client);
@@ -264,10 +268,10 @@ public final class SmokeTest {
             check(screen.firstNamesForTest(20).stream().noneMatch(s -> s.contains("Diamond")), "-word search");
             screen.setSearchForTest("");
             int before = screen.shownColumnCountForTest();
-            boolean focused = screen.clickDetailsForTest();
-            log("Details: on=" + screen.detailsForTest() + " columns " + before + " -> " + screen.shownColumnCountForTest() + " focused=" + screen.getFocused());
-            check(screen.detailsForTest() && screen.shownColumnCountForTest() > before && !focused, "Details button");
-            screen.clickDetailsForTest();
+            boolean clicked = screen.clickOptionForTest("details");
+            log("All columns: on=" + screen.detailsForTest() + " columns " + before + " -> " + screen.shownColumnCountForTest() + " focused=" + screen.getFocused());
+            check(clicked && screen.detailsForTest() && screen.shownColumnCountForTest() > before && screen.getFocused() == null, "\"All columns\" in the menu shows all columns");
+            check(screen.clickOptionForTest("details") && screen.shownColumnCountForTest() == before, "and only the usual ones after a second click");
             screen.selectCategoryForTest(Category.ARMOR);
             screen.resetSortForTest();
             screen.toggleSortForTest("armor");
@@ -473,15 +477,51 @@ public final class SmokeTest {
         //$$ }
         //$$ if (ticks == 52) fixHover(client);
         //$$ if (ticks == 130) shot(client, "smoke_invbutton");
-        //$$ if (ticks == 135) {
+        //$$ int end = 135;
         //#else
-        if (ticks == 50) {
+        int end = 50;
         //#endif
-            Screens.set(null);
-            phase = 9;   // still in survival: the recipe book's search box
-            ticks = 0;
+        // The settings of the button are edited while the inventory is open. It follows with the next frame, and a busy
+        // machine draws one only every few ticks.
+        try {
+            var bip = Screens.current() == null ? null : BestInPackClient.buttonOf(Screens.current());
+            if (ticks == end) {
+                buttonFile = Files.readString(Config.path());
+                edit(Config.path(), json -> {
+                    json.addProperty("inventoryButtonX", 40);
+                    json.addProperty("inventoryButtonY", 9);
+                });
+                buttonStep = 1;
+                buttonAt = ticks;
+            } else if (buttonStep == 1) {
+                int x = bip == null ? 0 : (Screens.current().width - 176) / 2 + 148 + 40, y = bip == null ? 0 : (Screens.current().height - 166) / 2 - 22 + 9;
+                boolean there = bip != null && bip.getX() == x && bip.getY() == y;
+                if (!there && ticks < buttonAt + 80) return;
+                check(there, "the button moves as soon as the file is saved (" + x + ", " + y + "; after " + (ticks - buttonAt) + " ticks)");
+                shot(client, "smoke_survival_moved");
+                edit(Config.path(), json -> json.addProperty("inventoryButton", false));
+                buttonStep = 2;
+                buttonAt = ticks;
+            } else if (buttonStep == 2) {
+                boolean hidden = false;
+                net.minecraft.client.gui.components.AbstractWidget w = bip;
+                if (w != null) hidden = !w.visible;
+                if (!hidden && ticks < buttonAt + 80) return;
+                check(hidden, "and it is hidden as soon as the file says so (after " + (ticks - buttonAt) + " ticks)");
+                buttonStep = 0;
+                Files.writeString(Config.path(), buttonFile);
+                Config.reload();
+                Screens.set(null);
+                phase = 9;   // still in survival: the recipe book's search box
+                ticks = 0;
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
         }
     }
+
+    private static String buttonFile;
+    private static int buttonStep, buttonAt;
 
     private static int bookStage, bookTick;
     private static java.lang.reflect.Field bookSearchField;
@@ -588,7 +628,12 @@ public final class SmokeTest {
             if (at == 18) fixHover(client);
             if (at == 26) xraw("click", "1");
             if (at > 150) {
-                check(false, "a click focuses the recipe book's search box");
+                log("the search box is at " + box.getX() + "," + box.getY() + " " + box.getWidth() + "x" + box.getHeight() + ", the mouse at " + Keys.mouseX() / client.getWindow().getGuiScale() + "," + Keys.mouseY() / client.getWindow().getGuiScale()
+                        + ", focused " + inv.getFocused() + ", what is on this screen " + inv.children().size());
+                shot(client, "smoke_recipe_book");
+                // REI 18 (1.21.4) keeps that click for itself, with every version of Best in Pack: nothing to test there then
+                if (com.bestinpack.platform.Platform.get().isModLoaded("roughlyenoughitems")) log("a click does not get into the recipe book's search box with REI");
+                else check(false, "a click focuses the recipe book's search box");
                 afterRecipeBook(client);
             }
             return;
@@ -819,7 +864,7 @@ public final class SmokeTest {
     }
 
     /** A key event without moving the pointer first (it has to stay on the hovered item). */
-    private static void xraw(String... args) {
+    static void xraw(String... args) {
         try {
             List<String> cmd = new ArrayList<>(List.of("xdotool"));
             cmd.addAll(List.of(args));
@@ -833,7 +878,7 @@ public final class SmokeTest {
     //$$ private static int lookTick;
     //$$
     //$$ /**
-    //$$  * For the eye, not a check: the tooltips of the "?" and the gear button on the rankings screen, photographed
+    //$$  * For the eye, not a check: the tooltips of a type and of the gear button on the rankings screen, photographed
     //$$  * (before 1.19.3 they are drawn by the mod's own button classes, after the table). True once done.
     //$$  */
     //$$ private static boolean looked(Minecraft client) {
@@ -843,12 +888,16 @@ public final class SmokeTest {
     //$$         if (lookTick == 1 && client.level != null) Screens.set(new BestInPackScreen(null));
     //$$         if (Screens.current() instanceof BestInPackScreen s) {
     //$$             if (lookTick == 10) {
-    //$$                 double[] c = s.widgetCenterForTest("help");
+    //$$                 s.selectCategoryForTest(Category.WEAPONS);
+    //$$                 double[] c = s.chipCenterForTest("Pickaxes");
     //$$                 hover(client, c[0], c[1]);
     //$$             }
     //$$             if (lookTick == 20 || lookTick == 70) fixHover(client);
-    //$$             if (lookTick == 50) shot(client, "smoke_help");
-    //$$             if (lookTick == 60) hover(client, s.width - 20, s.height - 16);
+    //$$             if (lookTick == 50) shot(client, "smoke_type");
+    //$$             if (lookTick == 60) {
+    //$$                 double[] c = s.widgetCenterForTest("gear");
+    //$$                 hover(client, c[0], c[1]);
+    //$$             }
     //$$             if (lookTick == 100) shot(client, "smoke_gear");
     //$$             if (lookTick < 105) return false;
     //$$         }
@@ -1033,7 +1082,7 @@ public final class SmokeTest {
     private static BestInPackScreen pieceScreen;
     private static ItemStack boosted, gearPiece;
 
-    private static void serverCommand(net.minecraft.server.MinecraftServer server, String command) {
+    static void serverCommand(net.minecraft.server.MinecraftServer server, String command) {
         try {
             //#if MC >= 1.19
             server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), command);
@@ -2058,7 +2107,7 @@ public final class SmokeTest {
                 enchantedScreen.resetSortForTest();
                 enchantedScreen.setSearchForTest("diamond sword @minecraft");
                 check("7".equals(enchantedScreen.cellForTest(0, "damage")) && !enchantedScreen.enchantedForTest(), "the switch is off at first: damage " + enchantedScreen.cellForTest(0, "damage"));
-                check(enchantedScreen.clickEnchantedForTest() && enchantedScreen.enchantedForTest(), "a click turns the switch on");
+                check(enchantedScreen.clickOptionForTest("enchanted") && enchantedScreen.enchantedForTest(), "a click in the menu turns the switch on");
                 enchantedScreen.setSearchForTest("diamond sword @minecraft");
                 check(ItemIndex.fmtCompact(enchantedHit, 1).equals(enchantedScreen.cellForTest(0, "damage")), "and the list shows the damage with enchantments: " + enchantedScreen.cellForTest(0, "damage"));
                 enchantedScreen.setSearchForTest("");
@@ -2079,11 +2128,11 @@ public final class SmokeTest {
                 int rows = enchantedScreen.visibleRowCountForTest();
                 enchantedScreen.setHaveForTest(true);
                 enchantedScreen.setHaveForTest(false);
-                check(enchantedScreen.visibleRowCountForTest() == rows, "\"Have\" works with the switch on");
+                check(enchantedScreen.visibleRowCountForTest() == rows, "\"Only items I have\" works with the switch on");
                 enchantedScreen.selectCategoryForTest(Category.FOOD);
-                check(!enchantedScreen.enchantedForTest() && !enchantedScreen.clickEnchantedForTest() && enchantedScreen.visibleRowCountForTest() > 0, "the food tab has no such switch");
+                check(!enchantedScreen.enchantedForTest() && !enchantedScreen.clickOptionForTest("enchanted") && enchantedScreen.visibleRowCountForTest() > 0, "the food tab has no such switch");
                 enchantedScreen.selectCategoryForTest(Category.ARMOR);
-                check(enchantedScreen.clickEnchantedForTest() && !enchantedScreen.enchantedForTest() && enchantedScreen.cellForTest(0, "blocks") == null, "a second click turns it off");
+                check(enchantedScreen.clickOptionForTest("enchanted") && !enchantedScreen.enchantedForTest() && enchantedScreen.cellForTest(0, "blocks") == null, "a second click turns it off");
                 check("armor".equals(enchantedScreen.sortedByForTest()), "and the armor is ranked by its armor points again (sorted by " + enchantedScreen.sortedByForTest() + ")");
                 Screens.set(null);
             }
@@ -2108,6 +2157,795 @@ public final class SmokeTest {
 
     private static BestInPackScreen enchantedScreen;
     private static double enchantedHit, enchantedBlocks;
+
+    // ------------------------------------------------------------------ the row above the table, and the menu under "Options"
+
+    private static boolean menuDone;
+    private static int menuTick;
+    private static BestInPackScreen menuScreen;
+
+    private static void clickAt(BestInPackScreen screen, double[] at) {
+        screen.clickForTest(at[0], at[1], InputConstants.MOUSE_BUTTON_LEFT);
+    }
+
+    /** Presses keys one after the other in the open screen. */
+    private static void keys(int... all) {
+        for (int key : all) menuScreen.keyForTest(key);
+    }
+
+    /** Tabs, types and search box are in line with the table; the menu opens, switches, leads on and back, and closes. */
+    private static void menu(Minecraft client) {
+        menuTick++;
+        try {
+            if (menuTick == 1) {
+                menuScreen = new BestInPackScreen(null);
+                Screens.set(menuScreen);
+                StringBuilder wrong = new StringBuilder(), narrow = new StringBuilder();
+                for (Category c : Category.values()) {
+                    menuScreen.selectCategoryForTest(c);
+                    menuScreen.selectFacetForTest(null);
+                    for (boolean all : new boolean[]{true, false}) {
+                        menuScreen.setDetailsForTest(all);
+                        String s = menuScreen.layoutForTest();
+                        if (!s.isEmpty()) wrong.append(c.id).append(all ? " with all columns: " : ": ").append(s);
+                    }
+                    if (!menuScreen.columnsFitForTest()) narrow.append(c.id).append(' ');
+                }
+                log("window " + menuScreen.width + "x" + menuScreen.height + ", " + menuScreen.fullRowsForTest() + " whole rows, names " + menuScreen.columnWidthForTest("name") + " wide");
+                check(wrong.length() == 0, "tabs, types, search box, \"Options\" and the table are in line " + wrong);
+                check(narrow.length() == 0 || menuScreen.width < 420, "the usual columns of a tab fit without scrolling sideways " + narrow);
+
+                StringBuilder types = new StringBuilder();
+                for (Category c : new Category[]{Category.ARMOR, Category.WEAPONS}) {
+                    menuScreen.selectCategoryForTest(c);
+                    int all = menuScreen.visibleRowCountForTest();
+                    for (String f : ItemIndex.table(c).facets()) {
+                        clickAt(menuScreen, menuScreen.chipCenterForTest(f));
+                        int some = menuScreen.visibleRowCountForTest();
+                        if (!f.equals(menuScreen.facetForTest()) || some == 0 || some >= all) types.append(f).append(": ").append(some).append(" of ").append(all).append("; ");
+                    }
+                    clickAt(menuScreen, menuScreen.chipCenterForTest(null));
+                    if (menuScreen.facetForTest() != null || menuScreen.visibleRowCountForTest() != all) types.append("All: ").append(menuScreen.visibleRowCountForTest()).append(" of ").append(all).append("; ");
+                }
+                check(types.length() == 0, "a click on the picture of a type shows that type, \"All\" shows everything " + types);
+                menuScreen.selectCategoryForTest(Category.FUEL);
+                check(menuScreen.chipCenterForTest(null) == null && menuScreen.chipCenterForTest("Axes") == null, "a tab without types has no such buttons");
+
+                // what is in the menu
+                double[] options = menuScreen.widgetCenterForTest("options");
+                clickAt(menuScreen, options);
+                check(menuScreen.menuForTest().equals("MENU") && menuScreen.menuCenterForTest("have") != null && menuScreen.menuCenterForTest("details") != null && menuScreen.menuCenterForTest("controls") != null
+                        && menuScreen.menuCenterForTest("enchanted") == null && menuScreen.menuCenterForTest("chosen") == null, "\"Options\" opens the menu; for fuel it has no enchantments");
+                clickAt(menuScreen, options);
+                check(menuScreen.menuForTest().isEmpty(), "and closes it");
+                menuScreen.selectCategoryForTest(Category.ARMOR);
+                int all = menuScreen.visibleRowCountForTest();
+                clickAt(menuScreen, options);
+                check(menuScreen.menuCenterForTest("enchanted") != null && menuScreen.menuCenterForTest("chosen") == null, "for armor it has a switch for enchantments, and their list only when that is on");
+                menuScreen.clickMenuForTest("have");
+                int mine = menuScreen.visibleRowCountForTest();
+                check(menuScreen.menuForTest().equals("MENU") && menuScreen.haveForTest() && mine > 0 && mine < all, "\"Only items I have\": " + mine + " of " + all + " lines, the menu stays open");
+                // beside the menu: a line of the table, another tab, Done, the gear
+                double[] row = menuScreen.rowCenterForTest(0, "name");
+                clickAt(menuScreen, row);
+                check(menuScreen.menuForTest().isEmpty() && Screens.current() == menuScreen, "a click on the table only closes the menu");
+                clickAt(menuScreen, options);
+                menuScreen.clickForTest(menuScreen.width / 2.0, menuScreen.height - 16, InputConstants.MOUSE_BUTTON_LEFT);
+                check(menuScreen.menuForTest().isEmpty() && Screens.current() == menuScreen, "so does one on Done");
+                clickAt(menuScreen, options);
+                menuScreen.clickForTest(menuScreen.width / 8.0, 32, InputConstants.MOUSE_BUTTON_LEFT);
+                check(menuScreen.menuForTest().isEmpty() && menuScreen.visibleRowCountForTest() == mine, "and one on another tab");
+            }
+            if (menuTick == 10) {
+                shot(client, "smoke_have");
+                check(menuScreen.clickOptionForTest("have") && !menuScreen.haveForTest(), "a second click shows everything again");
+                menuScreen.selectCategoryForTest(Category.WEAPONS);
+                double[] options = menuScreen.widgetCenterForTest("options");
+                clickAt(menuScreen, options);
+                menuScreen.clickMenuForTest("enchanted");
+                StringBuilder on = new StringBuilder();
+                for (ItemIndex.EnchantmentEntry e : ItemIndex.enchantments(Category.WEAPONS)) if (e.level() > 0) on.append(on.length() == 0 ? "" : ", ").append(e.name()).append(' ').append(e.levelText(e.level()));
+                check(menuScreen.enchantedForTest() && menuScreen.menuCenterForTest("chosen") != null, "with the switch on, the menu says which enchantments count: " + menuScreen.chosenForTest());
+                check(on.toString().startsWith(String.valueOf(menuScreen.chosenForTest()).replaceAll(" \\+\\d+$|…$", "")), "and says it right (" + on + ")");
+                double before = menuScreen.scrollForTest();
+                double[] row = menuScreen.rowCenterForTest(4, "name");
+                menuScreen.wheelForTest(row[0], row[1], -1);
+                check(menuScreen.scrollForTest() == before && menuScreen.menuForTest().equals("MENU"), "the wheel does not move the table under the menu");
+            }
+            if (menuTick == 20) {
+                shot(client, "smoke_menu");
+                double[] c = menuScreen.menuCenterForTest("enchanted");
+                hover(client, c[0] - 60, c[1]);   // the tooltip comes up over the pictures of the menu
+            }
+            if (menuTick == 30) fixHover(client);
+            if (menuTick == 55) {
+                shot(client, "smoke_menu_tooltip");
+                menuScreen.clickMenuForTest("controls");
+                List<String> lines = menuScreen.controlsForTest();
+                log("the controls: " + lines);
+                check(menuScreen.menuForTest().equals("CONTROLS") && lines.size() >= 7 && lines.stream().noneMatch(l -> l.startsWith("TOO WIDE") || l.contains("§")) && lines.get(0).equals("Click header: sort"),
+                        "the controls are listed in " + lines.size() + " lines");
+                String open = Keys.name(BestInPackClient.openKey).getString();
+                check(open.length() != 1 || open.equals("B") && lines.stream().anyMatch(l -> l.startsWith("B over an item")), "the open key is written like on the keyboard: " + open);
+                int[] b = menuScreen.menuBoundsForTest();
+                check(b[0] >= 0 && b[1] >= 0 && b[0] + b[2] <= menuScreen.width && b[1] + b[3] <= menuScreen.height, "inside the window: " + b[2] + " by " + b[3] + " at " + b[0] + "," + b[1]);
+            }
+            if (menuTick == 65) {
+                shot(client, "smoke_controls");
+                menuScreen.clickMenuForTest("back");
+                check(menuScreen.menuForTest().equals("MENU"), "the head of the page leads back to the menu");
+                keys(InputConstants.KEY_ESCAPE);
+                check(menuScreen.menuForTest().isEmpty() && Screens.current() == menuScreen, "Esc closes the menu, not the screen");
+
+                // the same with keys: have, details, the switch, its list, the controls
+                clickAt(menuScreen, menuScreen.widgetCenterForTest("options"));
+                boolean wide = menuScreen.detailsForTest();
+                keys(InputConstants.KEY_DOWN, InputConstants.KEY_DOWN, InputConstants.KEY_RETURN);
+                check(menuScreen.detailsForTest() != wide && menuScreen.menuSelectedForTest() == 1, "Down, Down, Enter: all columns");
+                keys(InputConstants.KEY_SPACE, InputConstants.KEY_DOWN, InputConstants.KEY_DOWN, InputConstants.KEY_RIGHT);
+                check(menuScreen.detailsForTest() == wide && menuScreen.enchantmentsOpenForTest(), "Space, Down, Down, Right: the usual columns, then the list of enchantments");
+                String first = menuScreen.enchantmentsForTest().get(0).id();
+                int top = menuScreen.enchantmentsForTest().get(0).level();
+                keys(InputConstants.KEY_DOWN, InputConstants.KEY_RETURN);
+                boolean off = menuScreen.enchantmentsForTest().get(0).level() == 0;
+                keys(InputConstants.KEY_RETURN, InputConstants.KEY_LEFT);
+                int lower = menuScreen.enchantmentsForTest().get(0).level();
+                keys(InputConstants.KEY_RIGHT);
+                check(off && lower == top - 1 && menuScreen.enchantmentsForTest().get(0).level() == top && Config.get().enchantment(first) == null, "there Enter ticks and unticks " + first + ", Left and Right change its level (" + top + ", " + lower + ")");
+                int last = menuScreen.enchantmentsForTest().size();
+                keys(InputConstants.KEY_LEFT, InputConstants.KEY_UP);
+                boolean onReset = menuScreen.menuSelectedForTest() == last && Config.get().enchantment(first) == top - 1;
+                keys(InputConstants.KEY_RETURN);
+                check(onReset && Config.get().enchantments.isEmpty() && menuScreen.menuCenterForTest("reset") == null && menuScreen.enchantmentsOpenForTest() && menuScreen.menuSelectedForTest() == -1,
+                        "Up from the first one leads to Reset, and Enter presses it");
+                keys(InputConstants.KEY_ESCAPE);
+                check(menuScreen.menuForTest().equals("MENU"), "Esc goes back to the menu first");
+                keys(InputConstants.KEY_UP, InputConstants.KEY_RETURN);
+                check(menuScreen.menuForTest().equals("CONTROLS"), "Up goes to the last line: the controls");
+                keys(InputConstants.KEY_LEFT);
+                check(menuScreen.menuForTest().equals("MENU"), "Left goes back");
+                keys(InputConstants.KEY_ESCAPE);
+                menuScreen.clickOptionForTest("enchanted");
+                double[] c = menuScreen.chipCenterForTest("Pickaxes");
+                clickAt(menuScreen, menuScreen.chipCenterForTest("Axes"));
+                hover(client, c[0], c[1]);
+            }
+            if (menuTick == 75) fixHover(client);
+            if (menuTick >= 100) {
+                shot(client, "smoke_types");
+                clickAt(menuScreen, menuScreen.chipCenterForTest(null));
+                check(!menuScreen.enchantedForTest() && !menuScreen.detailsForTest() && !menuScreen.haveForTest(), "everything is switched off again");
+                Screens.set(null);
+                menuDone = true;
+                ticks = 0;
+            }
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: test of the menu", t);
+            check(false, "the test of the menu ran (" + t + ")");
+            Screens.set(null);
+            menuDone = true;
+            ticks = 0;
+        }
+    }
+
+    // ------------------------------------------------------------------ the list of enchantments
+
+    private static boolean choiceDone;
+    private static int choiceTick;
+    private static volatile String serverSaysChoice;
+    private static String choiceFile;
+    private static BestInPackScreen choiceScreen;
+    private static double smiteHit, sharpHit, protectionBlocks;
+
+    /** The game's own numbers for an enchantment that only works sometimes, and for levels it does not have. */
+    private static void askServerAboutChoice(Minecraft client, ItemStack smite, ItemStack sharp, ItemStack chestplate) {
+        var server = client.getSingleplayerServer();
+        if (server == null) return;
+        server.execute(() -> {
+            try {
+                var player = server.getPlayerList().getPlayers().get(0);
+                //#if MC >= 1.21
+                net.minecraft.server.level.ServerLevel level = server.overworld();
+                //#if MC >= 26.2
+                //$$ var zombie = net.minecraft.world.entity.EntityTypes.ZOMBIE.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                //#elif MC >= 1.21.2
+                //$$ var zombie = net.minecraft.world.entity.EntityType.ZOMBIE.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                //#else
+                var zombie = net.minecraft.world.entity.EntityType.ZOMBIE.create(level);
+                //#endif
+                var attack = player.damageSources().playerAttack(player);
+                float a = net.minecraft.world.item.enchantment.EnchantmentHelper.modifyDamage(level, smite, zombie, attack, 7f);
+                float b = net.minecraft.world.item.enchantment.EnchantmentHelper.modifyDamage(level, sharp, player, attack, 7f);
+                ItemStack worn = player.getItemBySlot(EquipmentSlot.CHEST);
+                player.setItemSlot(EquipmentSlot.CHEST, chestplate.copy());
+                float c = net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageProtection(level, player, player.damageSources().mobAttack(player));
+                player.setItemSlot(EquipmentSlot.CHEST, worn);
+                //#else
+                //#if MC >= 1.20.5
+                //$$ float a = 7 + net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageBonus(smite, net.minecraft.world.entity.EntityType.ZOMBIE);
+                //$$ float b = 7 + net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageBonus(sharp, net.minecraft.world.entity.EntityType.PIG);
+                //#else
+                //$$ float a = 7 + net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageBonus(smite, net.minecraft.world.entity.MobType.UNDEAD);
+                //$$ float b = 7 + net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageBonus(sharp, net.minecraft.world.entity.MobType.UNDEFINED);
+                //#endif
+                //#if MC >= 1.19.4
+                //$$ var plain = player.damageSources().mobAttack(player);
+                //#else
+                //$$ var plain = net.minecraft.world.damagesource.DamageSource.mobAttack(player);
+                //#endif
+                //$$ float c = net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageProtection(List.of(chestplate), plain);
+                //#endif
+                serverSaysChoice = a + " " + b + " " + c;
+            } catch (Throwable t) {
+                BestInPack.LOGGER.error("SMOKE: asking the server about the chosen enchantments", t);
+                serverSaysChoice = "error " + t;
+            }
+        });
+    }
+
+    private static ItemIndex.EnchantmentEntry listed(String id) {
+        for (ItemIndex.EnchantmentEntry e : choiceScreen.enchantmentsForTest()) if (e.id().equals(id)) return e;
+        return null;
+    }
+
+    /** The damage or the blocked part of a piece as the screen shows it now. */
+    private static String shown(String item, String column) {
+        choiceScreen.setSearchForTest(item + " @minecraft");
+        String s = choiceScreen.cellForTest(0, column);
+        choiceScreen.setSearchForTest("");
+        return s;
+    }
+
+    private static com.bestinpack.index.Row dressed(Minecraft client, Category c, net.minecraft.world.item.Item item) {
+        return ItemIndex.enchanted(c, tableRow(client, c, item));
+    }
+
+    private static String savedEnchantments() throws java.io.IOException {
+        return String.valueOf(jsonOf(Config.path()).get("enchantments"));
+    }
+
+    /**
+     * The list of enchantments in the menu: what is ticked and set there is what the pieces get, the numbers are the game's
+     * own, and the choice is kept in the config file.
+     */
+    private static void choice(Minecraft client) {
+        choiceTick++;
+        if (styleTick > 0) {
+            choiceStyles(client);
+            return;
+        }
+        try {
+            int dmg = ItemIndex.enchantedTable(Category.WEAPONS).indexOf("damage"), blocks = ItemIndex.enchantedTable(Category.ARMOR).indexOf("blocks");
+            if (choiceTick == 1) {
+                choiceFile = Files.readString(Config.path());
+                choiceScreen = new BestInPackScreen(null);
+                Screens.set(choiceScreen);
+                choiceScreen.selectCategoryForTest(Category.WEAPONS);
+                choiceScreen.selectFacetForTest(null);
+                check(Config.get().enchantments.isEmpty() && savedEnchantments().equals("{}"), "nothing is set for the enchantments at first " + savedEnchantments());
+                check(!choiceScreen.enchantedForTest() && choiceScreen.openEnchantmentsForTest() && choiceScreen.enchantedForTest(), "the line under the switch leads to the list");
+                StringBuilder all = new StringBuilder();
+                for (ItemIndex.EnchantmentEntry e : choiceScreen.enchantmentsForTest()) all.append(e.name()).append(' ').append(e.level()).append('/').append(e.top()).append(e.always() ? "" : " (sometimes)").append(", ");
+                log("the list for weapons and tools: " + all);
+                ItemIndex.EnchantmentEntry sharpness = listed("minecraft:sharpness"), smite = listed("minecraft:smite"), efficiency = listed("minecraft:efficiency");
+                check(sharpness != null && sharpness.always() && sharpness.top() == 5 && sharpness.level() == 5 && efficiency != null && efficiency.level() == 5
+                        && smite != null && !smite.always() && smite.top() == 5 && smite.level() == 0, "Sharpness and Efficiency are ticked at level V, Smite is not ticked");
+                check(listed("minecraft:protection") == null && listed("minecraft:power") == null && listed("minecraft:unbreaking") == null, "what changes no number of the tab is not listed");
+                check(choiceScreen.enchantmentsForTest().get(0).always(), "those that always work come first");
+                check(choiceScreen.enchantmentCenterForTest("minecraft:sharpness", "plus") != null && choiceScreen.enchantmentCenterForTest("minecraft:smite", "plus") == null
+                        && choiceScreen.menuCenterForTest("reset") == null, "only what is ticked has a level to change, and there is nothing to reset yet");
+            }
+            if (choiceTick == 10) {
+                shot(client, "smoke_enchantments_list");
+                check(choiceScreen.clickEnchantmentForTest("minecraft:smite", "box"), "a click on the box of Smite is one in the list");
+                check(choiceScreen.enchantmentsOpenForTest() && listed("minecraft:smite").level() == 5 && choiceScreen.enchantmentCenterForTest("minecraft:smite", "plus") != null && choiceScreen.menuCenterForTest("reset") != null,
+                        "it is ticked at its highest level, which can be changed now, and Reset is there");
+            }
+            if (choiceTick == 40) {   // no ensureBuilt: the new numbers have to come by themselves
+                check("19.5".equals(shown("diamond sword", "damage")), "the list shows what a sword does to undead with Smite: " + shown("diamond sword", "damage"));
+                com.bestinpack.index.Row sword = dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD);
+                smiteHit = sword.value(dmg);
+                check(sword.with.contains("Smite V") && !sword.with.contains("Sharpness") && sword.only.equals("Smite"), "with Smite in place of Sharpness (\"" + sword.with + "\"), only when \"" + sword.only + "\" works");
+                ItemStack smite = sword.stack.copy();
+                shot(client, "smoke_enchantments_smite");
+                choiceScreen.clickEnchantmentForTest("minecraft:smite", "box");
+                check(listed("minecraft:smite").level() == 0 && Config.get().enchantments.isEmpty(), "a second click unticks it, and nothing is set any more");
+                for (int i = 0; i < 2; i++) choiceScreen.clickEnchantmentForTest("minecraft:sharpness", "minus");
+                ItemIndex.ensureBuilt(client.level, client.player);
+                check(near(dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD).value(dmg), 9) && dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD).with.contains("Sharpness III"),
+                        "two levels down: a sword with Sharpness III hits for " + dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD).value(dmg));
+                for (int i = 0; i < 4; i++) choiceScreen.clickEnchantmentForTest("minecraft:sharpness", "plus");
+                ItemIndex.ensureBuilt(client.level, client.player);
+                sword = dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD);
+                sharpHit = sword.value(dmg);
+                check(near(sharpHit, 11) && sword.with.contains("Sharpness VII"), "four up, past the highest of the game: " + sword.with + " hits for " + sharpHit);
+                check(near(dressed(client, Category.WEAPONS, Items.DIAMOND_PICKAXE).value(ItemIndex.enchantedTable(Category.WEAPONS).indexOf("mining")), 34), "Efficiency is what it was");
+                ItemStack sharp = sword.stack.copy();
+                check(savedEnchantments().equals("{}"), "the file is written when the menu is closed, not with every click");
+                choiceScreen.selectCategoryForTest(Category.ARMOR);
+                check(!choiceScreen.enchantmentsOpenForTest() && savedEnchantments().equals("{\"minecraft:sharpness\":7}"), "another tab closes the menu, and what was set is in the file: " + savedEnchantments());
+                check(choiceScreen.openEnchantmentsForTest(), "the armor tab has a list of its own");
+                check(listed("minecraft:protection") != null && listed("minecraft:protection").level() == 4 && listed("minecraft:sharpness") == null, "with Protection ticked at level IV");
+                boolean always = true;
+                for (ItemIndex.EnchantmentEntry e : choiceScreen.enchantmentsForTest()) always &= e.always();
+                check(always && listed("minecraft:fire_protection") == null && listed("minecraft:blast_protection") == null && listed("minecraft:projectile_protection") == null
+                        && listed("minecraft:feather_falling") == null, "without those that only protect from some hits (" + choiceScreen.enchantmentsForTest().size() + " in the list)");
+                for (int i = 0; i < 2; i++) choiceScreen.clickEnchantmentForTest("minecraft:protection", "plus");
+                com.bestinpack.index.Table weapons = ItemIndex.enchantedTable(Category.WEAPONS);
+                ItemIndex.ensureBuilt(client.level, client.player);
+                check(ItemIndex.enchantedTable(Category.WEAPONS) == weapons, "the weapons are not made anew when only armor changes");
+                com.bestinpack.index.Row chestplate = dressed(client, Category.ARMOR, Items.DIAMOND_CHESTPLATE);
+                protectionBlocks = chestplate.value(blocks);
+                check(chestplate.with.contains("Protection VI") && chestplate.only.isEmpty() && protectionBlocks > enchantedBlocks, "a chestplate blocks more with a higher level: " + protectionBlocks + " % with " + chestplate.with);
+                askServerAboutChoice(client, smite, sharp, chestplate.stack.copy());
+            }
+            if (choiceTick == 50) {
+                shot(client, "smoke_enchantments_armor");
+                double[] name = choiceScreen.enchantmentCenterForTest("minecraft:protection", "name");
+                hover(client, name[0], name[1]);
+            }
+            if (choiceTick == 60) fixHover(client);
+            if (choiceTick == 80) {
+                shot(client, "smoke_enchantments_tooltip");
+                int[] b = choiceScreen.menuBoundsForTest();
+                double before = choiceScreen.scrollForTest();
+                choiceScreen.wheelForTest(b[0] + 5, b[1] + 30, -1);
+                check(choiceScreen.scrollForTest() == before, "the wheel over the list does not move the table");
+                choiceScreen.clickMenuForTest("reset");
+                check(Config.get().enchantments.size() == 1 && Config.get().enchantment("minecraft:sharpness") == 7, "Reset puts this tab back and leaves the other one alone " + Config.get().enchantments);
+                check(listed("minecraft:protection").level() == 4 && choiceScreen.menuCenterForTest("reset") == null, "Protection has its highest level again, and Reset is gone");
+                ItemIndex.ensureBuilt(client.level, client.player);
+                check(near(dressed(client, Category.ARMOR, Items.DIAMOND_CHESTPLATE).value(blocks), enchantedBlocks), "and the chestplate blocks what it did before");
+
+                choiceScreen.keyForTest(InputConstants.KEY_ESCAPE);
+                choiceScreen.keyForTest(InputConstants.KEY_ESCAPE);
+                check(choiceScreen.menuForTest().isEmpty() && Screens.current() == choiceScreen, "Esc leads from the list to the menu and out of it");
+                choiceScreen.selectCategoryForTest(Category.WEAPONS);
+
+                // everything off, and everything on
+                choiceScreen.openEnchantmentsForTest();
+                for (ItemIndex.EnchantmentEntry e : List.copyOf(choiceScreen.enchantmentsForTest())) if (e.level() > 0) choiceScreen.clickEnchantmentForTest(e.id(), "box");
+                ItemIndex.ensureBuilt(client.level, client.player);
+                com.bestinpack.index.Row bare = dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD);
+                choiceScreen.clickMenuForTest("back");
+                check(choiceScreen.menuForTest().equals("MENU") && "None chosen".equals(choiceScreen.chosenForTest()), "with nothing ticked the menu says so: " + choiceScreen.chosenForTest());
+                choiceScreen.clickMenuForTest("chosen");
+                check(near(bare.value(dmg), 7) && bare.with.isEmpty() && ItemIndex.enchantedTable(Category.WEAPONS).rows.size() == ItemIndex.table(Category.WEAPONS).rows.size(), "with nothing ticked the numbers are the plain ones");
+                for (ItemIndex.EnchantmentEntry e : List.copyOf(choiceScreen.enchantmentsForTest())) choiceScreen.clickEnchantmentForTest(e.id(), "box");
+                ItemIndex.ensureBuilt(client.level, client.player);
+                check(near(dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD).value(dmg), Math.max(19.5, sharpHit)), "with everything ticked a sword gets the best of them: "
+                        + dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD).with);
+                choiceScreen.clickMenuForTest("back");
+                String all = String.valueOf(choiceScreen.chosenForTest());
+                check(all.startsWith("Efficiency V, Sharpness VII, Bane of Arthropods V") && all.matches(".*( \\+\\d+|Smite V)"), "the menu names what has room and counts the rest: " + all);
+                choiceScreen.clickMenuForTest("chosen");
+                Screens.set(null);
+            }
+            if (choiceTick == 82) {   // not in the same tick: Forge 67.0 does not tell a screen that it was closed
+                check(savedEnchantments().contains("\"minecraft:smite\":\"on\""), "closing the screen saves what was set: " + savedEnchantments());
+            }
+            if (choiceTick >= 82 && (serverSaysChoice != null || choiceTick > 400)) {
+                log("the server says: Smite, Sharpness VII, Protection VI " + serverSaysChoice);
+                String[] says = serverSaysChoice == null ? new String[0] : serverSaysChoice.split(" ");
+                boolean fine = says.length == 3 && !says[0].equals("error");
+                check(fine && near(Double.parseDouble(says[0]), smiteHit), "the game gives the same damage against a zombie (" + smiteHit + ")");
+                check(fine && near(Double.parseDouble(says[1]), sharpHit), "and for a level it does not have itself (" + sharpHit + ")");
+                double protection = fine ? (1 - (1 - 4 / 25.0) * (1 - Math.min(20, Double.parseDouble(says[2])) / 25)) * 100 : -1;
+                check(fine && near(protection, protectionBlocks), "and the same protection (" + protection + " %)");
+                choiceConfig(client);
+                Files.writeString(Config.path(), choiceFile);
+                styleTick = 1;
+            }
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: test of the list of enchantments", t);
+            check(false, "the test of the list of enchantments ran (" + t + ")");
+            Screens.set(null);
+            choiceDone = true;
+            ticks = 0;
+        }
+        if (choiceDone) choiceEnd(client);
+    }
+
+    private static void choiceEnd(Minecraft client) {
+        try {
+            if (choiceFile != null) Files.writeString(Config.path(), choiceFile);
+        } catch (Exception e) {
+            log("could not put bestinpack.json back: " + e);
+        }
+        Config.reload();
+        ItemIndex.ensureBuilt(client.level, client.player);
+    }
+
+    // ------------------------------------------------------------------ the files are edited while the game runs
+
+    private static boolean editsDone;
+    private static int editsTick, editsWait, editsVersion;
+    private static String editsConfig, editsOverrides;
+    private static BestInPackScreen editsScreen;
+    private static double editsBefore;
+
+    /** Everything in the tables, without the order of rows that are equal. */
+    private static List<String> everythingSorted() {
+        List<String> all = everything();
+        java.util.Collections.sort(all);
+        return all;
+    }
+
+    private static void sameAsFresh(Minecraft client, String what) {
+        ItemIndex.ensureBuilt(client.level, client.player);
+        boolean takenOver = ItemIndex.lastTakenOver;
+        List<String> quick = everythingSorted();
+        ItemIndex.rebuild(client.level, client.player);
+        List<String> fresh = everythingSorted();
+        int differ = Math.abs(quick.size() - fresh.size());
+        String example = "";
+        for (int i = 0; i < Math.min(quick.size(), fresh.size()); i++) {
+            if (quick.get(i).equals(fresh.get(i))) continue;
+            if (example.isEmpty()) example = ": " + quick.get(i) + " <> " + fresh.get(i);
+            differ++;
+        }
+        check(takenOver && !ItemIndex.lastTakenOver && differ == 0, what + ": made from the last rankings they are what reading every item gives (" + quick.size() + " rows, " + differ + " differ" + example + ")");
+    }
+
+    private static void edit(Path file, java.util.function.Consumer<com.google.gson.JsonObject> change) throws java.io.IOException {
+        com.google.gson.JsonObject json = jsonOf(file);
+        change.accept(json);
+        Files.writeString(file, json.toString());
+    }
+
+    private static com.google.gson.JsonArray listOf(String... all) {
+        com.google.gson.JsonArray list = new com.google.gson.JsonArray();
+        for (String s : all) list.add(s);
+        return list;
+    }
+
+    /** Waits for what an edit does, up to four seconds, and until it was drawn; the ticks it took are in {@link #editsWait}. */
+    private static boolean waitFor(java.util.function.BooleanSupplier done) {
+        if (done.getAsBoolean()) return ++editsHeld > 4;
+        editsHeld = 0;
+        return ++editsWait > 80;
+    }
+
+    private static int editsHeld;
+
+    private static void nextEdit() {
+        editsTick++;
+        editsWait = 0;
+        editsHeld = 0;
+    }
+
+    /** bestinpack.json and overrides.json are saved by an editor while the screen, then the inventory is open. */
+    private static void edits(Minecraft client) {
+        Path file = Config.path(), over = com.bestinpack.config.Overrides.path();
+        try {
+            int damage = ItemIndex.table(Category.WEAPONS).indexOf("damage");
+            switch (editsTick) {
+                case 0 -> {
+                    editsConfig = Files.readString(file);
+                    editsOverrides = Files.readString(over);
+                    editsScreen = new BestInPackScreen(null);
+                    Screens.set(editsScreen);
+                    editsScreen.selectCategoryForTest(Category.WEAPONS);
+                    editsScreen.selectFacetForTest(null);
+                    if (editsScreen.enchantedForTest()) editsScreen.clickOptionForTest("enchanted");
+                    editsScreen.setSearchForTest("sword @minecraft");
+                    check(editsScreen.styleForTest() == Config.Style.DARK && editsScreen.firstNamesForTest(9).toString().contains("Diamond Sword"), "before: the dark style, with a diamond sword in the list");
+                    edit(file, json -> {
+                        json.addProperty("style", "BOOK");
+                        json.addProperty("tooltipRank", "OFF");
+                        json.add("hiddenItems", listOf("minecraft:diamond_sword"));
+                    });
+                    nextEdit();
+                }
+                case 1 -> {
+                    if (!waitFor(() -> Config.get().style == Config.Style.BOOK && !editsScreen.firstNamesForTest(9).toString().contains("Diamond Sword"))) return;
+                    check(Screens.current() == editsScreen && editsScreen.styleForTest() == Config.Style.BOOK && Config.get().tooltipRank == Config.TooltipRank.OFF,
+                            "a saved bestinpack.json counts at once in the open screen (" + editsWait + " ticks): " + editsScreen.statusForTest());
+                    check(!editsScreen.firstNamesForTest(9).toString().contains("Diamond Sword") && editsScreen.firstNamesForTest(9).toString().contains("Netherite Sword"),
+                            "the hidden sword is gone, the search is still there " + editsScreen.firstNamesForTest(9));
+                    check(ItemIndex.ranksFor(new ItemStack(Items.DIAMOND_SWORD)).isEmpty(), "and has no rank in tooltips");
+                    shot(client, "smoke_edited");
+                    sameAsFresh(client, "one item hidden");
+                    edit(file, json -> {
+                        json.add("hiddenItems", new com.google.gson.JsonArray());
+                        json.add("hiddenMods", listOf("minecraft"));
+                    });
+                    nextEdit();
+                }
+                case 2 -> {
+                    if (!waitFor(() -> ItemIndex.table(Category.FOOD).rows.stream().noneMatch(r -> r.modId.equals("minecraft")) && ItemIndex.progress() < 0)) return;
+                    check(ItemIndex.table(Category.WEAPONS).rows.stream().noneMatch(r -> r.modId.equals("minecraft")), "a whole mod hidden (" + editsWait + " ticks)");
+                    edit(file, json -> json.add("hiddenMods", new com.google.gson.JsonArray()));
+                    nextEdit();
+                }
+                case 3 -> {
+                    if (!waitFor(() -> editsScreen.firstNamesForTest(9).toString().contains("Diamond Sword"))) return;
+                    check(editsScreen.firstNamesForTest(9).toString().contains("Diamond Sword"), "and back again, read anew (" + editsWait + " ticks)");
+                    sameAsFresh(client, "a mod no longer hidden");
+                    editsBefore = cell(client, Category.WEAPONS, Items.WOODEN_SWORD, "damage");
+                    Files.writeString(over, "{ \"values\": { \"minecraft:wooden_sword\": { \"damage\": \"+500\" }, \"minecraft:bread\": { \"hunger\": 77 } }, \"top\": { \"weapons\": [\"minecraft:golden_sword\"] } }");
+                    nextEdit();
+                }
+                case 4 -> {
+                    if (!waitFor(() -> ItemIndex.table(Category.WEAPONS).order("").get(0).item == Items.WOODEN_SWORD)) return;
+                    check(near(cell(client, Category.WEAPONS, Items.WOODEN_SWORD, "damage"), editsBefore + 500) && rankIn(new ItemStack(Items.GOLDEN_SWORD), "weapons") == 1,
+                            "a saved overrides.json counts at once (" + editsWait + " ticks)");
+                    check(editsScreen.firstNamesForTest(1).toString().contains("Wooden Sword"), "also in the open list " + editsScreen.firstNamesForTest(2));
+                    sameAsFresh(client, "numbers and places set");
+                    // half a line: the author is still writing
+                    Files.writeString(over, "{ \"values\": { \"minecraft:wooden_sword\": { \"dam");
+                    editsVersion = ItemIndex.version();
+                    nextEdit();
+                }
+                case 5 -> {
+                    if (!waitFor(() -> editsScreen.statusForTest().contains("overrides.json"))) return;
+                    check(editsScreen.statusForTest().startsWith("overrides.json: the file cannot be read") && ItemIndex.version() == editsVersion
+                                    && near(cell(client, Category.WEAPONS, Items.WOODEN_SWORD, "damage"), editsBefore + 500),
+                            "a file that cannot be read is named and changes nothing: " + editsScreen.statusForTest());
+                    Files.writeString(over, editsOverrides);
+                    Files.writeString(file, "{ \"style\": \"LIST\", \"hiddenItems\": [\"minecraft:di");
+                    nextEdit();
+                }
+                case 6 -> {
+                    if (!waitFor(() -> editsScreen.statusForTest().contains("bestinpack.json") && near(cell(client, Category.WEAPONS, Items.WOODEN_SWORD, "damage"), editsBefore))) return;
+                    check(editsScreen.statusForTest().startsWith("bestinpack.json: the file cannot be read") && editsScreen.styleForTest() == Config.Style.BOOK
+                                    && Files.readString(file).endsWith("minecraft:di") && !Files.exists(file.resolveSibling("bestinpack.json.bak")),
+                            "neither does a broken bestinpack.json, and it is left alone: " + editsScreen.statusForTest());
+                    check(near(cell(client, Category.WEAPONS, Items.WOODEN_SWORD, "damage"), editsBefore), "overrides.json is empty again, and so are its numbers");
+                    BestInPackScreen other = new BestInPackScreen(null);
+                    check(other.styleForTest() == Config.Style.BOOK && Files.readString(file).endsWith("minecraft:di"), "opening the screen does not write over it either");
+                    com.google.gson.JsonObject json = com.google.gson.JsonParser.parseString(editsConfig).getAsJsonObject();
+                    json.addProperty("style", "DRAK");
+                    json.addProperty("inventoryButtonX", 40);
+                    json.addProperty("inventoryButtonY", 9);
+                    Files.writeString(file, json.toString());
+                    nextEdit();
+                }
+                case 7 -> {
+                    if (!waitFor(() -> Config.get().inventoryButtonX == 40)) return;
+                    check(editsScreen.styleForTest() == Config.Style.DARK && editsScreen.statusForTest().contains("\"style\" should be one of") && jsonOf(file).get("style").getAsString().equals("DRAK"),
+                            "a wrong value counts as its default, is named, and stays in the file to be put right: " + editsScreen.statusForTest());
+                    Screens.set(null);
+                    // the mod's own writing is no edit
+                    Files.writeString(file, editsConfig);
+                    Config.reload();
+                    int edits = Config.edits();
+                    Config.get().enchantment("minecraft:smite", -1);
+                    Config.get().saveEnchantments(true);
+                    check(!Config.follow() && !Config.follow() && Config.edits() == edits && savedEnchantments().contains("smite"), "what the mod writes itself is not read again");
+                    // set in the game, and the file edited before that was written
+                    Config.get().enchantment("minecraft:smite", 2);
+                    edit(file, json -> json.addProperty("style", "LIST"));
+                    Config.follow();
+                    Config.follow();
+                    check(Config.get().style == Config.Style.LIST && Config.get().enchantment("minecraft:smite") == 2, "an edit does not lose the enchantments that were set a moment before");
+                    Config.get().saveEnchantments(true);
+                    check(savedEnchantments().equals("{\"minecraft:smite\":2}") && jsonOf(file).get("style").getAsString().equals("LIST"), "and saving those keeps the edit " + savedEnchantments());
+                    editsEnd(client);
+                }
+                default -> editsEnd(client);
+            }
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: test of edited files", t);
+            check(false, "the test of edited files ran (" + t + ")");
+            editsEnd(client);
+        }
+    }
+
+    private static void editsEnd(Minecraft client) {
+        Screens.set(null);
+        try {
+            if (editsConfig != null) Files.writeString(Config.path(), editsConfig);
+            if (editsOverrides != null) Files.writeString(com.bestinpack.config.Overrides.path(), editsOverrides);
+        } catch (Exception e) {
+            log("could not put the settings files back: " + e);
+        }
+        Config.reload();
+        ItemIndex.ensureBuilt(client.level, client.player);
+        editsDone = true;
+        ticks = 0;
+    }
+
+    private static int styleTick;
+
+    private static final int STYLE_TICKS = 27;
+
+    /** The menu, the list and the controls in every style of the screen, over the table with its icons. */
+    private static void choiceStyles(Minecraft client) {
+        Config.Style[] all = Config.Style.values();
+        int n = (styleTick - 1) / STYLE_TICKS, at = (styleTick - 1) % STYLE_TICKS;
+        styleTick++;
+        try {
+            if (n == all.length) {
+                Screens.set(null);
+                choiceDone = true;
+                ticks = 0;
+                choiceEnd(client);
+                return;
+            }
+            String style = all[n].name().toLowerCase(java.util.Locale.ROOT);
+            if (at == 0) {
+                com.google.gson.JsonObject json = jsonOf(Config.path());
+                json.addProperty("style", all[n].name());
+                Files.writeString(Config.path(), json.toString());
+                choiceScreen = new BestInPackScreen(null);
+                Screens.set(choiceScreen);
+                choiceScreen.selectCategoryForTest(Category.WEAPONS);
+                check(choiceScreen.layoutForTest().isEmpty() && choiceScreen.openEnchantmentsForTest(), "the list opens in the style " + all[n] + " " + choiceScreen.layoutForTest());
+                choiceScreen.clickEnchantmentForTest("minecraft:sharpness", "plus");
+            }
+            if (at == 8) {
+                shot(client, "smoke_style_" + style + "_list");
+                choiceScreen.clickMenuForTest("back");
+            }
+            if (at == 14) {
+                shot(client, "smoke_style_" + style + "_menu");
+                choiceScreen.clickMenuForTest("controls");
+            }
+            if (at == 20) {
+                shot(client, "smoke_style_" + style + "_controls");
+                choiceScreen.keyForTest(InputConstants.KEY_ESCAPE);
+                choiceScreen.keyForTest(InputConstants.KEY_ESCAPE);
+            }
+            if (at == 26) shot(client, "smoke_style_" + style);
+        } catch (Throwable t) {
+            BestInPack.LOGGER.error("SMOKE: test of the menu in every style", t);
+            check(false, "the menu in every style (" + t + ")");
+            Screens.set(null);
+            choiceDone = true;
+            ticks = 0;
+            choiceEnd(client);
+        }
+    }
+
+    /** The enchantments in the config file: how they can be written, mistakes, and that saving them keeps what else was edited. */
+    private static void choiceConfig(Minecraft client) throws java.io.IOException {
+        Path file = Config.path();
+        com.google.gson.JsonObject json = jsonOf(file);
+        com.google.gson.JsonObject set = new com.google.gson.JsonObject();
+        set.addProperty("Smite", true);
+        set.addProperty("minecraft:sharpness", "3");
+        set.addProperty("efficiency", "off");
+        set.addProperty("minecraft:protection", 2);
+        set.addProperty("minecraft:fire_protection", 9);
+        set.addProperty("minecraft:feather_falling", "on");
+        set.addProperty("othermod:strength", "max");
+        set.addProperty("minecraft:impaling", "very much");
+        set.addProperty("minecraft:unbreaking", -4);
+        json.add("enchantments", set);
+        Files.writeString(file, json.toString());
+        Config c = Config.reload();
+        check(c.enchantment("minecraft:smite") == -1 && c.enchantment("minecraft:sharpness") == 3 && c.enchantment("minecraft:efficiency") == 0 && c.enchantment("minecraft:protection") == 2
+                && c.enchantment("othermod:strength") == -1 && c.enchantment("minecraft:impaling") == null && c.enchantment("minecraft:unbreaking") == null, "the file may say it in many ways " + c.enchantments);
+        check(c.problems.size() == 2, "what makes no sense is named " + c.problems);
+        ItemIndex.ensureBuilt(client.level, client.player);
+        com.bestinpack.index.Row sword = dressed(client, Category.WEAPONS, Items.DIAMOND_SWORD), chestplate = dressed(client, Category.ARMOR, Items.DIAMOND_CHESTPLATE), pickaxe = dressed(client, Category.WEAPONS, Items.DIAMOND_PICKAXE);
+        check(sword.with.contains("Smite V") && chestplate.with.contains("Protection II") && !chestplate.with.contains("Protection III") && !pickaxe.with.contains("Efficiency"),
+                "the tables follow the file: " + sword.with + "; " + chestplate.with + "; \"" + pickaxe.with + "\"");
+        com.bestinpack.index.Row boots = dressed(client, Category.ARMOR, Items.DIAMOND_BOOTS);
+        check(!chestplate.with.contains("Fire") && !boots.with.contains("Falling") && chestplate.only.isEmpty() && boots.only.isEmpty(), "protections that only work sometimes do not count, whatever the file says: " + boots.with);
+
+        // The file is edited while the screen is open: only the enchantments are written.
+        com.google.gson.JsonObject edited = jsonOf(file);
+        edited.addProperty("inventoryButtonY", 31);
+        Files.writeString(file, edited.toString());
+        c.enchantment("minecraft:smite", null);
+        c.saveEnchantments(true);
+        com.google.gson.JsonObject now = jsonOf(file);
+        check(now.get("inventoryButtonY").getAsInt() == 31 && !now.getAsJsonObject("enchantments").has("minecraft:smite") && now.getAsJsonObject("enchantments").get("minecraft:sharpness").getAsInt() == 3
+                && now.getAsJsonObject("enchantments").get("othermod:strength").getAsString().equals("on"), "saving the enchantments keeps what else was edited in the file " + now.get("enchantments"));
+        Files.writeString(file, "{ \"style\": ");
+        c.enchantment("minecraft:smite", -1);
+        c.saveEnchantments(true);
+        check(Files.readString(file).equals("{ \"style\": "), "a file somebody is in the middle of editing is not written over");
+        choiceFiles();
+    }
+
+    /**
+     * Settings files with a bracket too many, and what is set in the game while somebody else edits the file or while it cannot
+     * be written at all.
+     */
+    private static void choiceFiles() throws java.io.IOException {
+        Path file = Config.path(), over = com.bestinpack.config.Overrides.path(), bak = file.resolveSibling("bestinpack.json.bak");
+        String numbers = Files.readString(over);
+
+        // as at the start of the game: a bracket that closes too early
+        String early = "{\n  \"style\": \"BOOK\" }, // here\n  \"hiddenMods\": [\"somemod\"],\n  \"openKey\": \"N\"\n}";
+        Files.writeString(file, early);
+        Config c = Config.reload();
+        check(Files.readString(file).equals(early) && !Files.exists(bak) && c.style == Config.Style.DARK && String.valueOf(Config.trouble()).contains("the } in line 2 is too early"),
+                "a bracket too early is named, and nothing is written over what follows it: " + Config.trouble());
+        c.enchantment("minecraft:smite", 4);
+        c.saveEnchantments(true);
+        check(Files.readString(file).equals(early), "not even when an enchantment is set in the game");
+        Files.writeString(file, early.replace("\" }, // here", "\", // put right"));
+        Config.follow();
+        check(Config.follow() && Config.trouble() == null, "the file that was put right is read");
+        c = Config.get();
+        c.saveEnchantments(true);
+        check(c.style == Config.Style.BOOK && c.hiddenMods.equals(List.of("somemod")) && c.enchantment("minecraft:smite") == 4 && savedEnchantments().equals("{\"minecraft:smite\":4}")
+                && jsonOf(file).get("openKey").getAsString().equals("N"), "with everything in it, and what was set meanwhile is saved: " + savedEnchantments());
+        StringBuilder wrong = new StringBuilder();
+        for (String end : new String[]{"}", " // the end", "\n}\n", ";", " /* \"style\": \"DARK\" */"}) {
+            Files.writeString(file, "{ \"style\": \"LIST\" }" + end);
+            if (Config.reload().style != Config.Style.LIST || Config.trouble() != null) wrong.append(end).append(": ").append(Config.trouble()).append("; ");
+        }
+        check(wrong.length() == 0, "a bracket or a comment behind the end does no harm " + wrong);
+        Files.writeString(file, "{} {");
+        Config.reload();
+        check(Files.readString(file).equals("{} {") && Config.trouble() != null, "two times { } is a mistake: " + Config.trouble());
+        Files.write(file, new byte[]{'{', '"', (byte) 0xE1, '"', ':', '1', '}'});
+        Config.reload();
+        check(Files.size(file) == 7 && String.valueOf(Config.trouble()).contains("UTF-8"), "so is another encoding, and that is said: " + Config.trouble());
+        Files.writeString(file, " \n");
+        Config.reload();
+        check(Config.trouble() == null && jsonOf(file).has("style"), "an empty file gets the defaults");
+        Files.writeString(over, "{ \"values\": { \"minecraft:wooden_sword\": { \"dps\": 5 } } }, \"top\": { \"weapons\": [\"minecraft:stick\"] } }");
+        Config.reload();
+        check(com.bestinpack.config.Overrides.get().isEmpty() && String.valueOf(Config.trouble()).startsWith("overrides.json: the file cannot be read (the } in line 1 is too early"),
+                "the same in overrides.json: " + Config.trouble());
+        byte[] ansi = {'{', '}', ' ', '/', '/', ' ', (byte) 0xE8, 'e'};   // a comment in the letters of one country, from an old editor
+        Files.write(over, ansi);
+        Config.reload();
+        check(java.util.Arrays.equals(Files.readAllBytes(over), ansi) && String.valueOf(Config.trouble()).startsWith("overrides.json: the file cannot be read (it is not saved as UTF-8"),
+                "also for an overrides.json that is not saved as UTF-8: " + Config.trouble());
+        Files.writeString(over, numbers);
+
+        // a file that is there but cannot be read for a moment (here: a folder has its name) is asked for again, though not for ever
+        Config.reload();
+        for (Path one : new Path[]{file, over}) {
+            Path aside = one.resolveSibling("aside.json");
+            Files.move(one, aside);
+            Files.createDirectory(one);
+            int asked = 0, first = 0;
+            for (int i = 1; i <= 40; i++) {
+                if (Config.follow()) asked++;
+                if (first == 0 && Config.trouble() != null) first = asked;
+            }
+            String said = Config.trouble();
+            Files.delete(one);
+            Files.move(aside, one);
+            Config.follow();
+            Config.follow();
+            check(asked == first && asked > 1 && asked <= 6 && said.startsWith(one.getFileName() + ": the file cannot be read") && Config.trouble() == null,
+                    one.getFileName() + " is asked for " + asked + " times before it is named, and read when it is back: " + said + ", " + Config.trouble());
+        }
+
+        // the file is edited while something else is set in the game: both count
+        Config.reload();
+        edit(file, json -> json.add("enchantments", com.google.gson.JsonParser.parseString("{\"Smite\": \"on\", \"Fire Aspect\": \"on\", \"sharpness\": 2}")));
+        c = Config.get();
+        c.enchantment("minecraft:sharpness", 3);
+        c.enchantment("minecraft:fire_aspect", null);
+        c.saveEnchantments(true);
+        check(savedEnchantments().equals("{\"Smite\":\"on\",\"minecraft:sharpness\":3}"), "only what was set in the game is written: " + savedEnchantments());
+        Config.follow();
+        Config.follow();
+        c = Config.get();
+        check(c.enchantment("minecraft:smite") == -1 && c.enchantment("minecraft:sharpness") == 3 && c.enchantment("minecraft:fire_aspect") == null, "and what was edited counts in the game " + c.enchantments);
+
+        // the file cannot be written (something is in the way): nothing is lost
+        Path way = file.resolveSibling("bestinpack.json.tmp"), stone = way.resolve("stone");
+        Files.createDirectories(stone);
+        String before = Files.readString(file);
+        c.enchantment("minecraft:smite", 2);
+        c.saveEnchantments(true);
+        boolean same = Files.readString(file).equals(before);
+        Files.delete(stone);
+        Files.delete(way);
+        c.saveEnchantments(false);
+        boolean waits = Files.readString(file).equals(before);
+        c.saveEnchantments(true);
+        check(same && waits && savedEnchantments().contains("\"minecraft:smite\":2") && !Files.exists(way), "what could not be saved is saved later " + savedEnchantments());
+        Files.createDirectories(stone);
+        c.enchantment("minecraft:smite", 5);
+        c.saveEnchantments(true);
+        Files.delete(stone);
+        Files.delete(way);
+        edit(file, json -> json.addProperty("style", "COMPACT"));
+        c.saveEnchantments(false);
+        check(savedEnchantments().contains("\"minecraft:smite\":5") && jsonOf(file).get("style").getAsString().equals("COMPACT"), "with the next version of the file at once " + savedEnchantments());
+    }
 
     private static void finish(Minecraft client) {
         //#if MC < 1.20
@@ -2175,15 +3013,45 @@ public final class SmokeTest {
     }
     private static int keyTick = -1;
 
-    /** If the pointer landed somewhere else (window placement differs per windowing backend), nudge it by the error. */
-    private static void fixHover(Minecraft client) {
-        if (hoverX < 0) return;
+    /** Ticks until the pointer is looked at again after {@link #fixHover} has moved it; 0 = not at all. */
+    private static int hoverCheck;
+
+    /** How far the pointer is from where {@link #hover} has put it, as the game sees it; null when it is there. */
+    private static int[] hoverError() {
         int dx = (int) Math.round(hoverX - Keys.mouseX()), dy = (int) Math.round(hoverY - Keys.mouseY());
-        if (Math.abs(dx) <= 2 && Math.abs(dy) <= 2) return;
-        log("pointer off by " + dx + "," + dy + " – correcting");
+        return Math.abs(dx) <= 2 && Math.abs(dy) <= 2 ? null : new int[]{dx, dy};
+    }
+
+    /**
+     * Puts the pointer right where the game sees it somewhere else. Most often it is in its place and only the news of it
+     * got lost: a small move to and fro tells the game. What is still wrong three ticks later (window placement differs
+     * per windowing backend) is corrected by the error.
+     */
+    private static void fixHover(Minecraft client) {
+        int[] off = hoverX < 0 ? null : hoverError();
+        if (off == null) return;
+        log("the game sees the pointer " + off[0] + "," + off[1] + " beside its place – moving it a little");
+        xraw("mousemove_relative", "--", "4", "0");
+        xraw("mousemove_relative", "--", "-4", "0");
+        hoverCheck = 3;
+    }
+
+    private static void checkHover() {
+        if (hoverCheck == 0 || --hoverCheck > 0) return;
+        int[] off = hoverError();
+        if (off == null) return;
+        log("pointer off by " + off[0] + "," + off[1] + " – correcting");
+        xraw("mousemove_relative", "--", String.valueOf(off[0]), String.valueOf(off[1]));
+    }
+
+    /** The size of the test display, in whose middle the game opens its window. */
+    private static int[] display() {
         try {
-            new ProcessBuilder("xdotool", "mousemove_relative", "--", String.valueOf(dx), String.valueOf(dy)).inheritIO().start().waitFor();
-        } catch (Exception ignored) {}
+            String[] wh = new String(new ProcessBuilder("xdotool", "getdisplaygeometry").start().getInputStream().readAllBytes()).trim().split(" ");
+            return new int[]{Integer.parseInt(wh[0]), Integer.parseInt(wh[1])};
+        } catch (Exception e) {
+            return new int[]{1280, 720};
+        }
     }
 
     private static void hover(Minecraft client, double guiX, double guiY) {
@@ -2197,7 +3065,8 @@ public final class SmokeTest {
             int exit = new ProcessBuilder("xdotool", "search", "--onlyvisible", "--limit", "1", "--name", "Minecraft", "mousemove", "--window", "%1", px, py)
                     .inheritIO().start().waitFor();
             if (exit != 0) {
-                int ox = 640 - client.getWindow().getScreenWidth() / 2, oy = 360 - client.getWindow().getScreenHeight() / 2;
+                int[] display = display();
+                int ox = (display[0] - client.getWindow().getScreenWidth()) / 2, oy = (display[1] - client.getWindow().getScreenHeight()) / 2;
                 new ProcessBuilder("xdotool", "mousemove", String.valueOf(ox + (int) (guiX * scale)), String.valueOf(oy + (int) (guiY * scale)))
                         .inheritIO().start().waitFor();
             }

@@ -5,24 +5,23 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import com.google.gson.stream.JsonReader;
 
 import java.io.IOException;
-import java.io.Reader;
-import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * User settings, stored as config/bestinpack.json. Read the way JEI reads its config: leniently
- * (comments, trailing commas and unquoted keys are fine), one bad value only resets that value and
- * logs a warning, and only a file that cannot be parsed at all is set aside as .bak before the
- * defaults are written.
+ * (comments, trailing commas and unquoted keys are fine), and one bad value only resets that value and
+ * logs a warning. A file that cannot be read at all is left as it is and named on the screen; everything
+ * is at its default until it is right.
  */
 public final class Config {
 
@@ -80,13 +79,19 @@ public final class Config {
     /** After joining a world, says once in chat when another mod uses the same key (e.g. B in big modpacks). */
     public boolean keyConflictWarning = true;
 
+    /**
+     * What was set in the list of enchantments (in the menu under "Options"), by the id of the enchantment: "on" (at the highest level the pack has),
+     * "off", or a level. Those that are not named count when they always work (Sharpness does, Smite does not).
+     */
+    public Map<String, Object> enchantments = new TreeMap<>();
+
     /** Moves the "BiP" button above the inventory, in GUI pixels (+ = right / down). */
     public int inventoryButtonX = 0;
     public int inventoryButtonY = 0;
 
     private static final String[] KEYS = {"tooltipRank", "style", "detailsByDefault", "collapseIdentical", "inventoryButton",
             "rememberTab", "tooltipFood", "tooltipArmor", "tooltipWeapons", "tooltipTools", "tooltipFuel",
-            "hiddenMods", "hiddenItems", "respectJeiHiding", "onlyCreativeItems", "onlyDiscovered", "openKey", "openKeyInMenus", "welcomeMessage", "keyConflictWarning", "inventoryButtonX", "inventoryButtonY"};
+            "hiddenMods", "hiddenItems", "respectJeiHiding", "onlyCreativeItems", "onlyDiscovered", "openKey", "openKeyInMenus", "welcomeMessage", "keyConflictWarning", "enchantments", "inventoryButtonX", "inventoryButtonY"};
 
     /** Tooltip switch for one ranking group key ("food", "helmets", "weapons", "pickaxes", "fuels", …). */
     public boolean tooltipShows(String groupKey) {
@@ -102,8 +107,12 @@ public final class Config {
 
     /** True when an item is hidden by {@link #hiddenItems} or {@link #hiddenMods}. Case does not matter. */
     public boolean isHidden(String itemId, String modId, String modName) {
-        for (String h : hiddenItems) if (h.trim().equalsIgnoreCase(itemId)) return true;
-        for (String h : hiddenMods) {
+        return hides(hiddenItems, hiddenMods, itemId, modId, modName);
+    }
+
+    public static boolean hides(List<String> items, List<String> mods, String itemId, String modId, String modName) {
+        for (String h : items) if (h.trim().equalsIgnoreCase(itemId)) return true;
+        for (String h : mods) {
             String m = h.trim();
             if (m.equalsIgnoreCase(modId) || m.equalsIgnoreCase(modName)) return true;
         }
@@ -114,6 +123,25 @@ public final class Config {
     public String hiddenSignature() {
         return String.join("|", hiddenMods).toLowerCase(Locale.ROOT) + "#" + String.join("|", hiddenItems).toLowerCase(Locale.ROOT) + "#" + respectJeiHiding + "#" + onlyCreativeItems;
     }
+
+    /** What is set for an enchantment: 0 = it does not count, -1 = at its highest level, or a level; null = nothing. */
+    public Integer enchantment(String id) {
+        Object v = enchantments.get(id);
+        return v == null ? null : v.equals("off") ? 0 : v instanceof Integer level ? level : -1;
+    }
+
+    /** Sets what {@link #enchantment} says; null = back to what it is without a setting. */
+    public void enchantment(String id, Integer level) {
+        if (level == null) enchantments.remove(id);
+        else enchantments.put(id, level == 0 ? "off" : level < 0 ? (Object) "on" : level);
+        unsaved.add(id);
+    }
+
+    /** The enchantments that were set in the game and are not in the file yet ({@link #saveEnchantments}). */
+    private final transient Set<String> unsaved = new TreeSet<>();
+    /** They could not be written: the look of the file at that time, and when to try again with one that looks the same. */
+    private transient String failedWith;
+    private transient long tryAgain;
 
     /** What was wrong with the file at the last load (unknown names, bad values) – shown on the screen. */
     public transient List<String> problems = new ArrayList<>();
@@ -153,7 +181,10 @@ public final class Config {
         return instance;
     }
 
-    /** Re-read the file so edits made while the game runs are picked up the next time the screen opens. */
+    /**
+     * Reads both files as at the start of the game: wrong and missing values are written back with their defaults. While
+     * somebody may have them open in an editor, {@link #current} and {@link #follow} are what to use.
+     */
     public static Config reload() {
         instance = load();
         Overrides.reload(); // the modpack author's numbers and places, in the file next to this one
@@ -163,34 +194,39 @@ public final class Config {
     private static Config load() {
         migrateOldLocation();
         Path p = path();
-        if (!Files.exists(p)) {
+        known = look(p);
+        JsonObject json = null;
+        try {
+            String text = Files.exists(p) ? Files.readString(p) : "";
+            if (!text.isBlank()) json = SettingsFile.parse(text);
+        } catch (Exception e) {
+            // Whoever edited it is the one to put it right. Nothing is written over it, not even a missing setting.
+            BestInPack.LOGGER.warn("Could not read {} ({}) – it is left as it is, everything is at its default until it is right", p, reason(e));
+            if (again(e)) known = "";
+            Config c = new Config();
+            c.problems = new ArrayList<>(List.of(cannotBeRead(e)));
+            writeReadme();
+            return c;
+        }
+        if (json == null) {
             Config c = new Config();
             c.save(); // the file is the settings UI, so make sure it exists
             return c;
         }
-        JsonObject json;
-        try (Reader r = Files.newBufferedReader(p)) {
-            JsonReader reader = new JsonReader(r);
-            reader.setLenient(true);
-            JsonElement root = JsonParser.parseReader(reader);
-            if (!root.isJsonObject()) throw new IllegalStateException("not a JSON object");
-            json = root.getAsJsonObject();
-        } catch (Exception e) {
-            Path bak = p.resolveSibling("bestinpack.json.bak");
-            BestInPack.LOGGER.warn("Could not read {} ({}); keeping it as {} and writing defaults", p, e.getMessage(), bak.getFileName());
-            try {
-                Files.move(p, bak, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException io) {
-                BestInPack.LOGGER.warn("Could not back up {}", p, io);
-            }
-            Config c = new Config();
-            c.save();
-            return c;
-        }
+        Config c = read(json);
+        boolean missing = false;
+        for (String key : KEYS) if (!json.has(key)) missing = true; // a missing option is added back with its default
+        c.putRight = warned;
+        if (missing || warned) c.save();
+        else writeReadme(); // keep the help file current after a mod update even when the settings did not change
+        return c;
+    }
 
+    /** The settings a file holds. What is wrong with it goes into {@link #problems}. */
+    private static Config read(JsonObject json) {
         Config c = new Config();
-        boolean dirty = false;
         LOAD_PROBLEMS.clear();
+        warned = false;
         for (String key : json.keySet()) {
             if (!java.util.Arrays.asList(KEYS).contains(key)) {
                 BestInPack.LOGGER.warn("bestinpack.json: unknown setting '{}' – check the spelling (see README.txt)", key);
@@ -217,16 +253,133 @@ public final class Config {
         c.openKey = readKey(json, "openKey", c.openKey);
         c.welcomeMessage = readBool(json, "welcomeMessage", c.welcomeMessage);
         c.keyConflictWarning = readBool(json, "keyConflictWarning", c.keyConflictWarning);
+        c.enchantments = readEnchantments(json, "enchantments");
         c.inventoryButtonX = readInt(json, "inventoryButtonX", c.inventoryButtonX);
         c.inventoryButtonY = readInt(json, "inventoryButtonY", c.inventoryButtonY);
-        for (String key : KEYS) {
-            if (!json.has(key)) dirty = true; // a missing option is added back with its default
-        }
         c.problems = new ArrayList<>(LOAD_PROBLEMS);
-        if (dirty || warned) c.save();
-        else writeReadme(); // keep the help file current after a mod update even when the settings did not change
-        warned = false;
         return c;
+    }
+
+    // ------------------------------------------------------------------ edited while the game runs
+
+    /** How the file looked when it was last read or written here ({@link #look}), so that an edit of it is noticed. */
+    private static String known = "";
+    /** The new look of an edited file, at the last look: it is read once it stays the same. */
+    private static String looked = "";
+    /** Counts the edits that were taken over. */
+    private static int edits;
+
+    /** When a file was last written, and its size; "" when it is not there – some editors take it away for a moment. */
+    static String look(Path p) {
+        try {
+            var a = Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class);
+            return a.lastModifiedTime() + "/" + a.size();
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static boolean edited(String look, String known) {
+        return !look.isEmpty() && !look.equals(known);
+    }
+
+    /**
+     * Called a few times in a second while a world is open: takes over what was edited in the files, as soon as they are
+     * saved. True when something was read.
+     */
+    public static boolean follow() {
+        if (instance == null) return false;
+        String mine = look(path()), theirs = look(Overrides.path());
+        if (!edited(mine, known) && !edited(theirs, Overrides.known)) {
+            looked = "";
+            return false;
+        }
+        // Not while it is still being written: at the next look it has to be the same.
+        if (!looked.equals(mine + theirs)) {
+            looked = mine + theirs;
+            return false;
+        }
+        looked = "";
+        takeOver();
+        return true;
+    }
+
+    /** The settings as they are in the files at this moment, for a screen that opens or a world that is joined. */
+    public static Config current() {
+        if (instance == null) return get();
+        if (!Files.exists(path())) return reload(); // deleted: everything is back to its default
+        if (edited(look(path()), known) || edited(look(Overrides.path()), Overrides.known)) takeOver();
+        Overrides.ensureFile();
+        return instance;
+    }
+
+    /**
+     * Reads what was edited. Nothing is written back, because somebody has the files open in an editor. A file that cannot
+     * be read (a line that is half finished) leaves everything as it was; it is named on the screen until it is right.
+     */
+    private static void takeOver() {
+        edits++;
+        Path p = path();
+        String look = look(p);
+        if (edited(look, known)) {
+            known = look;
+            try {
+                Config c = read(SettingsFile.parse(Files.readString(p)));
+                for (String id : instance.unsaved) c.enchantment(id, instance.enchantment(id));   // set in the game and not written yet
+                instance = c;
+                BestInPack.LOGGER.info("bestinpack.json was edited and read again{}", c.problems.isEmpty() ? "" : ": " + c.problems);
+            } catch (Exception e) {
+                if (again(e)) known = "";   // nothing is said yet
+                else {
+                    instance.problems = new ArrayList<>(List.of(cannotBeRead(e)));
+                    instance.putRight = false;
+                    BestInPack.LOGGER.warn("bestinpack.json was edited and cannot be read ({}) – the settings stay as they were", reason(e));
+                }
+            }
+        }
+        if (edited(look(Overrides.path()), Overrides.known)) Overrides.takeOver();
+    }
+
+    private static int refused;
+
+    /** The file is there, but another program has it at this moment: true when it is worth asking again, which is done a few times. */
+    static boolean again(Exception e) {
+        return e instanceof IOException && !(e instanceof java.nio.charset.CharacterCodingException) && ++refused % 6 != 0;
+    }
+
+    static String cannotBeRead(Throwable e) {
+        return "the file cannot be read (" + reason(e) + ")";
+    }
+
+    /** What Gson says about a file it cannot read, without the names of its classes and the link it adds. */
+    private static String reason(Throwable e) {
+        if (e instanceof java.nio.charset.CharacterCodingException) return "it is not saved as UTF-8";
+        if (e instanceof java.nio.file.AccessDeniedException) return "access denied";
+        String s = e instanceof java.nio.file.FileSystemException f && f.getReason() != null ? f.getReason() : e.getMessage();
+        if (s == null) return e.getClass().getSimpleName();
+        int line = s.indexOf('\n');
+        if (line >= 0) s = s.substring(0, line);
+        return s.replaceFirst("^([a-z]+\\.)+[A-Za-z.]*Exception: ", "");
+    }
+
+    /** Changes when an edited file was read, so that an open screen goes on with the new settings. */
+    public static int edits() {
+        return edits;
+    }
+
+    /** The wrong values were put right in the file, at the start of the game: that is said once. */
+    private transient boolean putRight;
+
+    public static void troubleSaid() {
+        if (instance != null && instance.putRight) instance.problems = new ArrayList<>();
+    }
+
+    /** What is wrong with the two files, in one line; null when nothing is. */
+    public static String trouble() {
+        List<String> mine = get().problems, theirs = Overrides.get().problems;
+        if (mine.isEmpty() && theirs.isEmpty()) return null;
+        List<String> all = mine.isEmpty() ? theirs : mine;
+        return (mine.isEmpty() ? "overrides.json" : "bestinpack.json") + (all.size() > 1 ? " (" + all.size() + " problems): " : ": ") + all.get(0);
     }
 
     private static boolean warned;
@@ -255,6 +408,51 @@ public final class Config {
         LOAD_PROBLEMS.add("\"" + key + "\" should be a number");
         warned = true;
         return def;
+    }
+
+    /** The id somebody means who writes "Smite" or "fire aspect"; "" for nothing. */
+    private static String enchantmentId(String written) {
+        String id = written.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+        return id.isEmpty() || id.indexOf(':') >= 0 ? id : "minecraft:" + id;
+    }
+
+    /** Enchantments by id, each "on", "off" or a level. "minecraft:" may be left out, and true / false are accepted too. */
+    private static Map<String, Object> readEnchantments(JsonObject json, String key) {
+        Map<String, Object> out = new TreeMap<>();
+        JsonElement e = json.get(key);
+        if (e == null || e.isJsonNull()) return out;
+        if (!e.isJsonObject()) {
+            BestInPack.LOGGER.warn("bestinpack.json: '{}' should look like {\"minecraft:smite\": \"on\"}, found {} – using {}", key, e, "{}");
+            LOAD_PROBLEMS.add("\"" + key + "\" should look like {\"minecraft:smite\": \"on\"}");
+            warned = true;
+            return out;
+        }
+        for (Map.Entry<String, JsonElement> one : e.getAsJsonObject().entrySet()) {
+            String id = enchantmentId(one.getKey());
+            if (id.isEmpty()) continue;
+            Object v = null;
+            if (one.getValue().isJsonPrimitive()) {
+                String s = one.getValue().getAsString().trim().toLowerCase(Locale.ROOT);
+                switch (s) {
+                    case "on", "true", "max" -> v = "on";
+                    case "off", "false" -> v = "off";
+                    default -> {
+                        try {
+                            double level = Double.parseDouble(s);
+                            if (level >= 0) v = level < 1 ? "off" : (Object) (int) Math.min(level, 255);
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+            if (v != null) {
+                out.put(id, v);
+                continue;
+            }
+            BestInPack.LOGGER.warn("bestinpack.json: '{}': '{}' should be \"on\", \"off\" or a level, found {} – skipped", key, one.getKey(), one.getValue());
+            LOAD_PROBLEMS.add("\"" + one.getKey() + "\" should be \"on\", \"off\" or a level");
+            warned = true;
+        }
+        return out;
     }
 
     /** A list of strings; a single string or comma-separated text is accepted too. */
@@ -350,9 +548,13 @@ public final class Config {
                 Click a row          show its recipe (needs JEI, REI or EMI)
                 Right-click a row    show what it is used for
                 Search box           type a name, @mod to show one mod, -word to hide
-                Have                 only items in your inventory
-                Details              show all columns
-                Enchanted            the same with the best enchantments on every piece (armor, weapons)
+                Pictures beside it   one type only: helmets, boots, pickaxes...
+                Options              a small menu with
+                  Only items I have    what is in your inventory
+                  All columns          every stat
+                  Best enchantments    the stats with the best enchantments (armor, weapons);
+                                       the line under it: which ones count, and at which level
+                  Controls             this list in short
                 Gear button          open the settings folder
                 Mouse wheel          scroll, Shift + wheel scrolls sideways
 
@@ -364,7 +566,7 @@ public final class Config {
             --------
 
             Open the settings folder with the gear button and edit bestinpack.json.
-            Changes apply the next time you open the screen.
+            Changes apply as soon as you save the file, also while the screen is open.
 
                 SCREEN
                 style               DARK, VANILLA, LIST, COMPACT or BOOK             default DARK
@@ -389,11 +591,20 @@ public final class Config {
                                     (false also ranks debug items without a recipe)
                 onlyDiscovered      true = items you never had show as ???           default false
 
+                ENCHANTMENTS
+                enchantments        what is set under "Options" in the game          default {}
+                                    e.g. {"minecraft:smite": "on", "minecraft:sharpness": 3}
+                                    "on" = at the highest level of the pack, "off", or a level.
+                                    Those that are not named count when they always work
+                                    (Sharpness does, Smite only works on undead).
+                                    Armor only has those that always work.
+
                 KEY AND BUTTON
                 openKey             default key that opens Best in Pack              default "key.keyboard.b"
                                     e.g. "key.keyboard.n" or just "N", "none" = no key
                                     (for modpacks: only new installs and "Reset" in Controls
-                                    use it – players change their key in Controls)
+                                    use it – players change their key in Controls;
+                                    a new default key needs a restart of the game)
                 openKeyInMenus      true = B also works in inventories and JEI/REI/EMI   default true
                 inventoryButton     true = BiP button above the inventory            default true
                 inventoryButtonX    move the button left/right, + = right            default 0
@@ -403,7 +614,10 @@ public final class Config {
                 welcomeMessage      true = "Press B to see the best…" once per world  default true
                 keyConflictWarning  true = say in chat when another mod uses B too   default true
 
-            A wrong value goes back to its default. Delete bestinpack.json to reset everything.
+            A wrong value counts as its default, and the screen says what is wrong. A file that
+            cannot be read (a comma that is missing, a bracket too early) is left as it is until
+            you put it right.
+            Delete bestinpack.json to reset everything.
 
 
             FOR MODPACK AUTHORS: overrides.json
@@ -411,7 +625,8 @@ public final class Config {
 
             The rankings come from the numbers on the items. Where those do not tell the whole
             story (special abilities, combos, late-game gear), set them yourself in overrides.json
-            and ship the file with your pack. Changes apply the next time the screen opens.
+            and ship the file with your pack. Changes apply as soon as you save the file: keep the
+            screen open beside your editor and watch the ranking.
 
                 {
                   "showMarks": true,
@@ -441,7 +656,8 @@ public final class Config {
                             false = it looks like every other number                  default true
 
             Item ids are the ones F3+H shows ("minecraft:apple"). Items of mods that are not
-            installed are skipped. Mistakes are named in the log (search for "overrides.json").
+            installed are skipped. Mistakes are named on the screen, all of them in the log (search
+            for "overrides.json").
             """;
 
     private static void writeReadme() {
@@ -464,16 +680,70 @@ public final class Config {
         else save();
     }
 
-    public void save() {
+    /**
+     * Writes what was set in the list of enchantments, and only that: whatever else is in the file, also other enchantments
+     * somebody changed there meanwhile, stays as it is. When it cannot be done – another program has the file open, or it is
+     * half edited – nothing is lost: it is tried again with the next version of the file, or a few seconds later.
+     *
+     * @param now the list was closed a moment ago: no waiting
+     */
+    public void saveEnchantments(boolean now) {
+        if (unsaved.isEmpty()) return;
         Path p = path();
+        String look = look(p);
+        if (!now && look.equals(failedWith) && System.nanoTime() - tryAgain < 0) return;
         try {
-            Files.createDirectories(p.getParent());
-            try (Writer w = Files.newBufferedWriter(p)) {
-                GSON.toJson(this, w);
+            for (int tries = 0; ; tries++) {
+                if (!Files.exists(p)) {
+                    writeAll();
+                    break;
+                }
+                JsonObject json = SettingsFile.parse(Files.readString(p));
+                JsonElement there = json.get("enchantments");
+                Map<String, JsonElement> all = new TreeMap<>();
+                if (there != null && there.isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> e : there.getAsJsonObject().entrySet()) {
+                        if (!unsaved.contains(enchantmentId(e.getKey()))) all.put(e.getKey(), e.getValue());
+                    }
+                }
+                for (String id : unsaved) if (enchantments.containsKey(id)) all.put(id, GSON.toJsonTree(enchantments.get(id)));
+                JsonObject merged = new JsonObject();
+                all.forEach(merged::add);
+                if (!merged.equals(there)) {
+                    json.add("enchantments", merged);
+                    String seen = look(p);
+                    if (!seen.equals(look) && tries < 5) {   // saved in an editor at this very moment: once more with that
+                        look = seen;
+                        continue;
+                    }
+                    boolean edited = edited(look, known);
+                    SettingsFile.write(p, GSON.toJson(json));
+                    if (!edited) known = look(p);   // otherwise the edit is still to be read
+                }
+                unsaved.clear();
+                break;
             }
+            failedWith = null;
+        } catch (IOException | RuntimeException e) {
+            if (failedWith == null) BestInPack.LOGGER.warn("The enchantments that were set cannot be saved in {} now ({}) – they are kept, and it is tried again", p, reason(e));
+            failedWith = look;
+            tryAgain = System.nanoTime() + 5_000_000_000L;
+        }
+    }
+
+    private void writeAll() throws IOException {
+        Path p = path();
+        SettingsFile.write(p, GSON.toJson(this));
+        known = look(p);
+        unsaved.clear();
+    }
+
+    public void save() {
+        try {
+            writeAll();
             writeReadme();
         } catch (IOException e) {
-            BestInPack.LOGGER.warn("Could not write {}", p, e);
+            BestInPack.LOGGER.warn("Could not write {}", path(), e);
         }
     }
 }

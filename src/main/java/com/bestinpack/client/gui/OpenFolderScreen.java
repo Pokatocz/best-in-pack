@@ -22,7 +22,7 @@ public final class OpenFolderScreen extends Screen {
     public void tick() {
         if (done || this.minecraft == null) return;
         done = true;
-        Config.get().save(); // make sure the folder and both files exist
+        Config.current().ensureFile(); // make sure the folder and both files exist, and leave alone what was edited
         com.bestinpack.config.Overrides.get(); // and overrides.json, for modpack authors
         Gfx.openFolder(Config.dir());
         com.bestinpack.client.Screens.set(parent);

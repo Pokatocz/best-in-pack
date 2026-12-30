@@ -1,322 +1,90 @@
 package com.bestinpack.index;
 
 import com.bestinpack.BestInPack;
-//#if MC >= 1.21
-import net.minecraft.core.Holder;
-//#endif
-import net.minecraft.core.registries.BuiltInRegistries;
-//#if MC >= 1.21
-import net.minecraft.core.registries.Registries;
-//#endif
+import com.bestinpack.config.Config;
+import com.bestinpack.index.Enchantments.Adds;
+import com.bestinpack.index.Enchantments.Case;
+import com.bestinpack.index.Enchantments.Option;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.damagesource.CombatRules;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EquipmentSlot;
-//#if MC >= 1.21
-import net.minecraft.world.entity.ai.attributes.Attribute;
-//#endif
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.enchantment.Enchantment;
 //#if MC < 1.21
+//$$ import net.minecraft.world.item.enchantment.Enchantment;
 //$$ import net.minecraft.world.item.enchantment.EnchantmentHelper;
 //#endif
-import net.minecraft.world.level.Level;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
-import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.function.ToDoubleFunction;
 
 /**
- * Armor, weapons and tools with the best enchantments they can have: what a sword hits for with Sharpness, how much a
- * chestplate blocks with Protection, how fast a pickaxe mines with Efficiency – and whatever other mods add that does
- * the same. Only enchantments that always work count: Smite (undead only) and Fire Protection do not.
+ * The armor or the weapon table with enchantments: every piece gets the best it can have of those that count. Unless the
+ * player set something else in the list under "Enchanted", these are the ones that always work, at their highest level. One
+ * that only works sometimes, like Smite, has to be set there; the numbers of a weapon it is good on are then those for a hit
+ * it works for.
  */
 final class Enchanted {
     /** More enchantments than this on one piece are not looked for. */
-    private static final int MAX_ON_A_PIECE = 8;
+    private static final int MAX_ON_A_PIECE = 16;
+    /** The highest level the game can store. */
+    static final int MAX_LEVEL = 255;
 
-    /** An enchantment that changes a number of the tables. */
-    private static final class Option {
-        //#if MC >= 1.21
-        final Holder<Enchantment> enchantment;
-        /** What it does to a hit and what it protects from, without the parts that only work sometimes. */
-        List<net.minecraft.world.item.enchantment.effects.EnchantmentValueEffect> hit = List.of(), protection = List.of();
-        //#else
-        //$$ final Enchantment enchantment;
-        //$$ boolean efficiency;
-        //#endif
-        /** Its highest level – the one a piece gets here. */
+    /** An enchantment that counts, and the level it gets. */
+    private static final class On {
+        final Option option;
         final int level;
-        /** What it adds to the attributes at that level, each as {added, multiplies the base, multiplies the total}. */
-        final double[] damage = {0, 0, 1}, speed = {0, 0, 1}, mining = {0, 0, 1}, armor = {0, 0, 1}, toughness = {0, 0, 1};
+        final Adds adds;
 
-        //#if MC >= 1.21
-        Option(Holder<Enchantment> enchantment, int level) {
-        //#else
-        //$$ Option(Enchantment enchantment, int level) {
-        //#endif
-            this.enchantment = enchantment;
+        On(Option option, int level) {
+            this.option = option;
             this.level = level;
-        }
-
-        /** What a hit becomes with it. */
-        float hit(int level, float damage) {
-            //#if MC >= 1.21
-            for (var e : hit) damage = e.process(level, RANDOM, damage);
-            return damage;
-            //#elif MC >= 1.20.5
-            //$$ return damage + enchantment.getDamageBonus(level, (net.minecraft.world.entity.EntityType<?>) null);
-            //#else
-            //$$ return damage + enchantment.getDamageBonus(level, net.minecraft.world.entity.MobType.UNDEFINED);
-            //#endif
-        }
-
-        /** Its protection points: each takes 4 % off a hit. */
-        float protection(int level, Object source) {
-            //#if MC >= 1.21
-            float points = 0;
-            for (var e : protection) points = e.process(level, RANDOM, points);
-            return points;
-            //#else
-            //$$ return enchantment.getDamageProtection(level, (net.minecraft.world.damagesource.DamageSource) source);
-            //#endif
-        }
-
-        boolean fits(ItemStack stack, EquipmentSlot slot) {
-            try {
-                //#if MC >= 1.21
-                return enchantment.value().matchingSlot(slot) && enchantment.value().canEnchant(stack);
-                //#else
-                //$$ return enchantment.canEnchant(stack);
-                //#endif
-            } catch (Throwable t) {
-                return false;
-            }
-        }
-
-        boolean goesWith(Option o) {
-            //#if MC >= 1.21
-            return Enchantment.areCompatible(enchantment, o.enchantment);
-            //#else
-            //$$ return enchantment.isCompatibleWith(o.enchantment);
-            //#endif
-        }
-
-        String name(int level) {
-            //#if MC >= 1.21
-            return Enchantment.getFullname(enchantment, level).getString();
-            //#else
-            //$$ return enchantment.getFullname(level).getString();
-            //#endif
+            this.adds = option.adds(level);
         }
     }
 
-    //#if MC >= 1.21
-    /** For effects that roll dice: always the same roll. */
-    private static final net.minecraft.util.RandomSource RANDOM = net.minecraft.util.RandomSource.create(0);
-    private Iterator<? extends Holder<Enchantment>> left;
-    /** Only while the enchantments are read: an index must not keep a world in memory the player has left. */
-    private Level world;
-    //#else
-    //$$ private Iterator<Enchantment> left;
-    //#endif
-    /** Every enchantment that counts, by itself. */
-    private final Map<Enchantment, Option> options = new IdentityHashMap<>();
-    private final List<Option> weapon = new ArrayList<>(), tool = new ArrayList<>(), worn = new ArrayList<>();
+    private final Enchantments all;
+    private final boolean armor;
+    private final Map<Option, On> counted = new IdentityHashMap<>();
+    /** The kinds of hits the numbers can be for: a plain one, and those that the enchantments need that count. */
+    private final List<Case> cases = new ArrayList<>();
+    /** The enchantments that count and their levels: two tables with the same are the same. */
+    final String signature;
 
-    Enchanted(Level world) {
-        //#if MC >= 1.21
-        this.world = world;
-        this.left = world.registryAccess().lookupOrThrow(Registries.ENCHANTMENT).listElements().iterator();
-        //#else
-        //$$ this.left = BuiltInRegistries.ENCHANTMENT.iterator();
-        //#endif
-    }
-
-    /** The attack a piece of armor is measured with – a plain hit of a mob – for the game versions that ask for it. */
-    private static Object attack() {
-        //#if MC >= 1.21
-        return null;
-        //#else
-        //$$ net.minecraft.client.Minecraft client = net.minecraft.client.Minecraft.getInstance();
-        //$$ Player player = client.player;
-        //#if MC >= 1.19.4
-        //$$ return player != null ? client.level.damageSources().mobAttack(player) : client.level.damageSources().generic();
-        //#else
-        //$$ return player != null ? net.minecraft.world.damagesource.DamageSource.mobAttack(player) : net.minecraft.world.damagesource.DamageSource.GENERIC;
-        //#endif
-        //#endif
-    }
-
-    /** Looks at the next enchantment of the game; false when all were looked at. */
-    boolean step() {
-        if (!left.hasNext()) {
-            //#if MC >= 1.21
-            world = null;
-            //#endif
-            return false;
+    Enchanted(Enchantments all, boolean armor, Config config) {
+        this.all = all;
+        this.armor = armor;
+        cases.add(armor ? all.plainTaken : all.plainDealt);
+        StringBuilder sb = new StringBuilder();
+        for (Option o : all.options) {
+            if (!(armor ? o.protects : o.hits || o.mines)) continue;
+            int level = level(o, armor, config);
+            if (level <= 0) continue;
+            counted.put(o, new On(o, level));
+            if (!o.always(armor)) cases.add(o.dealt);
+            sb.append(o.id).append(' ').append(level).append(' ');
         }
-        var next = left.next();
-        try {
-            look(next);
-        } catch (Throwable t) {
-            BestInPack.LOGGER.debug("An enchantment could not be read: {}", next, t);
-        }
-        return true;
+        signature = sb.toString();
     }
 
-    //#if MC >= 1.21
-    private void look(Holder<Enchantment> holder) {
-        Enchantment e = holder.value();
-        if (holder.is(net.minecraft.tags.EnchantmentTags.CURSE)) return;
-        Option o = new Option(holder, e.getMaxLevel());
-        o.hit = always(e, net.minecraft.world.item.enchantment.EnchantmentEffectComponents.DAMAGE, net.minecraft.world.damagesource.DamageTypes.PLAYER_ATTACK);
-        o.protection = always(e, net.minecraft.world.item.enchantment.EnchantmentEffectComponents.DAMAGE_PROTECTION, net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK);
-        for (var a : e.getEffects(net.minecraft.world.item.enchantment.EnchantmentEffectComponents.ATTRIBUTES)) {
-            Attribute attribute = a.attribute().value();
-            double[] v = attribute == ItemIndex.ATTACK_DAMAGE.value() ? o.damage : attribute == ItemIndex.ATTACK_SPEED.value() ? o.speed
-                    : attribute == ItemIndex.MINING_EFFICIENCY.value() ? o.mining : attribute == ItemIndex.ARMOR.value() ? o.armor
-                    : attribute == ItemIndex.TOUGHNESS.value() ? o.toughness : null;
-            if (v == null) continue;
-            double amount = a.amount().calculate(o.level);
-            switch (a.operation()) {
-                case ADD_VALUE -> v[0] += amount;
-                case ADD_MULTIPLIED_BASE -> v[1] += amount;
-                case ADD_MULTIPLIED_TOTAL -> v[2] *= 1 + amount;
-            }
-        }
-        add(o, e);
+    /** The level an enchantment gets in a table, 0 when it does not count there. */
+    static int level(Option o, boolean armor, Config config) {
+        Integer set = config.enchantment(o.id);
+        if (set == null) return o.always(armor) ? o.top : 0;
+        return set < 0 ? o.top : Math.min(set, MAX_LEVEL);
     }
 
-    /** The effects of one kind that work on every plain hit of this kind of damage. */
-    private List<net.minecraft.world.item.enchantment.effects.EnchantmentValueEffect> always(Enchantment e,
-            net.minecraft.core.component.DataComponentType<List<net.minecraft.world.item.enchantment.ConditionalEffect<net.minecraft.world.item.enchantment.effects.EnchantmentValueEffect>>> kind,
-            net.minecraft.resources.ResourceKey<net.minecraft.world.damagesource.DamageType> damage) {
-        var effects = e.getEffects(kind);
-        if (effects.isEmpty()) return List.of();
-        List<net.minecraft.world.item.enchantment.effects.EnchantmentValueEffect> out = new ArrayList<>(1);
-        com.google.gson.JsonArray json = null;
-        for (int i = 0; i < effects.size(); i++) {
-            if (effects.get(i).requirements().isPresent()) {
-                // What an effect requires is read from its JSON: the same words in every game version, where the classes
-                // behind them change.
-                if (json == null) {
-                    json = Enchantment.DIRECT_CODEC.encodeStart(world.registryAccess().createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE), e)
-                            .result().orElseThrow().getAsJsonObject().getAsJsonObject("effects").getAsJsonArray(BuiltInRegistries.ENCHANTMENT_EFFECT_COMPONENT_TYPE.getKey(kind).toString());
-                }
-                if (!Boolean.TRUE.equals(met(json.get(i).getAsJsonObject().get("requirements"), damage))) continue;
-            }
-            out.add(effects.get(i).effect());
-        }
-        return out;
-    }
+    // ------------------------------------------------------------------ which ones a piece gets
 
-    /** Whether a plain hit of this damage meets a requirement; null when that depends on something else (the target, luck…). */
-    private Boolean met(com.google.gson.JsonElement requirement, net.minecraft.resources.ResourceKey<net.minecraft.world.damagesource.DamageType> damage) {
-        if (requirement == null || requirement.isJsonNull()) return true;
-        if (requirement.isJsonArray()) return all(requirement.getAsJsonArray(), damage);
-        if (!requirement.isJsonObject()) return null;
-        com.google.gson.JsonObject r = requirement.getAsJsonObject();
-        com.google.gson.JsonElement type = r.has("condition") ? r.get("condition") : r.get("type");
-        if (type == null) return null;
-        String kind = type.getAsString();
-        kind = kind.substring(kind.indexOf(':') + 1);
-        switch (kind) {
-            case "all_of" -> { return r.get("terms").isJsonArray() ? all(r.getAsJsonArray("terms"), damage) : null; }
-            case "any_of" -> {
-                if (!r.get("terms").isJsonArray()) return null;
-                Boolean any = false;
-                for (com.google.gson.JsonElement t : r.getAsJsonArray("terms")) {
-                    Boolean m = met(t, damage);
-                    if (Boolean.TRUE.equals(m)) return true;
-                    if (m == null) any = null;
-                }
-                return any;
-            }
-            case "inverted" -> {
-                Boolean m = met(r.get("term"), damage);
-                return m == null ? null : !m;
-            }
-            case "damage_source_properties" -> { return isSource(r.getAsJsonObject("predicate"), damage); }
-            default -> { return null; }
-        }
-    }
-
-    private Boolean all(com.google.gson.JsonArray terms, net.minecraft.resources.ResourceKey<net.minecraft.world.damagesource.DamageType> damage) {
-        Boolean all = true;
-        for (com.google.gson.JsonElement t : terms) {
-            Boolean m = met(t, damage);
-            if (Boolean.FALSE.equals(m)) return false;
-            if (m == null) all = null;
-        }
-        return all;
-    }
-
-    /** Whether a plain hit is a damage source like this one: its tags, and that it is direct (no arrow, no explosion). */
-    private Boolean isSource(com.google.gson.JsonObject predicate, net.minecraft.resources.ResourceKey<net.minecraft.world.damagesource.DamageType> damage) {
-        if (predicate == null) return true;
-        Holder<net.minecraft.world.damagesource.DamageType> source = world.registryAccess().lookupOrThrow(Registries.DAMAGE_TYPE).getOrThrow(damage);
-        Boolean is = true;
-        for (String key : predicate.keySet()) {
-            switch (key) {
-                case "tags" -> {
-                    for (com.google.gson.JsonElement t : predicate.getAsJsonArray("tags")) {
-                        com.google.gson.JsonObject tag = t.getAsJsonObject();
-                        String id = tag.get("id").getAsString();
-                        boolean one = id.startsWith("#");   // 26.3: "#minecraft:is_fire" is a tag; before, every id is one
-                        var parsed = com.bestinpack.util.Ids.tryParse(one ? id.substring(1) : id);
-                        boolean in = parsed != null && source.is(net.minecraft.tags.TagKey.create(Registries.DAMAGE_TYPE, parsed));
-                        //#if MC >= 26.3
-                        //$$ if (!one) in = parsed != null && source.is(parsed);
-                        //#endif
-                        if (in != (!tag.has("expected") || tag.get("expected").getAsBoolean())) return false;
-                    }
-                }
-                case "is_direct" -> { if (!predicate.get(key).getAsBoolean()) return false; }
-                default -> is = null;   // who is hitting whom
-            }
-        }
-        return is;
-    }
-    //#else
-    //$$ private void look(Enchantment e) {
-    //$$     if (e.isCurse()) return;
-    //$$     Option o = new Option(e, e.getMaxLevel());
-    //#if MC >= 1.20.5
-    //$$     o.efficiency = e == net.minecraft.world.item.enchantment.Enchantments.EFFICIENCY;
-    //#else
-    //$$     o.efficiency = e == net.minecraft.world.item.enchantment.Enchantments.BLOCK_EFFICIENCY;
-    //#endif
-    //$$     if (o.efficiency) o.mining[0] = o.level * o.level + 1;
-    //$$     add(o, e);
-    //$$ }
-    //#endif
-
-    private static boolean does(double[] attribute) {
-        return attribute[0] != 0 || attribute[1] != 0 || attribute[2] != 1;
-    }
-
-    private void add(Option o, Enchantment e) {
-        boolean hits = o.hit(o.level, 10) > 10.0001f || does(o.damage) || does(o.speed);
-        boolean mines = does(o.mining);
-        boolean protects = o.protection(o.level, attack()) > 0 || does(o.armor) || does(o.toughness);
-        if (hits) weapon.add(o);
-        if (mines) tool.add(o);
-        if (protects) worn.add(o);
-        if (hits || mines || protects) options.put(e, o);
-    }
-
-    /** How many enchantments count, for the log. */
-    int size() {
-        return options.size();
-    }
-
-    // ------------------------------------------------------------------ which ones
-
-    private static double with(double value, List<Option> chosen, java.util.function.Function<Option, double[]> attribute) {
+    private static double with(double value, List<On> chosen, Function<Adds, double[]> attribute) {
         double add = 0, base = 0, total = 1;
-        for (Option o : chosen) {
-            double[] v = attribute.apply(o);
+        for (On o : chosen) {
+            double[] v = attribute.apply(o.adds);
             add += v[0];
             base += v[1];
             total *= v[2];
@@ -325,23 +93,13 @@ final class Enchanted {
     }
 
     /** Adds the enchantments that make the most of a piece, one after another, as long as they go together. */
-    private static void choose(List<Option> from, ItemStack stack, EquipmentSlot slot, List<Option> chosen, java.util.function.ToDoubleFunction<List<Option>> worth) {
-        List<Option> fitting = null;
-        for (Option o : from) {
-            if (chosen.contains(o) || !o.fits(stack, slot)) continue;
-            if (fitting == null) fitting = new ArrayList<>(4);
-            fitting.add(o);
-        }
-        if (fitting == null) return;
+    private static double add(List<On> from, List<On> except, List<On> chosen, ToDoubleFunction<List<On>> worth) {
         double now = worth.applyAsDouble(chosen);
         while (chosen.size() < MAX_ON_A_PIECE) {
-            Option best = null;
+            On best = null;
             double most = now + 1e-6;
-            for (Option o : fitting) {
-                if (chosen.contains(o)) continue;
-                boolean together = true;
-                for (Option c : chosen) if (!o.goesWith(c)) { together = false; break; }
-                if (!together) continue;
+            for (On o : from) {
+                if (except.contains(o) || chosen.contains(o) || !goesWith(o, chosen)) continue;
                 chosen.add(o);
                 double w = worth.applyAsDouble(chosen);
                 chosen.remove(chosen.size() - 1);
@@ -350,35 +108,133 @@ final class Enchanted {
                     most = w;
                 }
             }
-            if (best == null) return;
+            if (best == null) break;
             chosen.add(best);
             now = most;
         }
+        return now;
+    }
+
+    private static boolean goesWith(On o, List<On> chosen) {
+        for (On c : chosen) if (!o.option.goesWith(c.option)) return false;
+        return true;
+    }
+
+    /**
+     * The same, where one enchantment may stand in the way of two others that are worth more together. One that does is left
+     * out; then the others are looked at again, because there may be more of them.
+     */
+    private static void choose(List<On> from, List<On> chosen, ToDoubleFunction<List<On>> worth) {
+        if (from.isEmpty()) return;
+        List<On> start = List.copyOf(chosen), out = new ArrayList<>(2);
+        double now = add(from, out, chosen, worth);
+        for (int i = start.size(); i < chosen.size() && out.size() < MAX_ON_A_PIECE; i++) {
+            On o = chosen.get(i);
+            if (!shutsOutTwo(o, from, chosen)) continue;
+            List<On> without = new ArrayList<>(start);
+            out.add(o);
+            double w = add(from, out, without, worth);
+            if (w <= now + 1e-6) {
+                out.remove(o);
+                continue;
+            }
+            now = w;
+            chosen.clear();
+            chosen.addAll(without);
+            i = start.size() - 1;
+        }
+    }
+
+    /** True when two others that go together are not on the piece because of this one. */
+    private static boolean shutsOutTwo(On o, List<On> from, List<On> chosen) {
+        List<On> shut = new ArrayList<>(4);
+        for (On x : from) if (x != o && !chosen.contains(x) && !x.option.goesWith(o.option)) shut.add(x);
+        for (int i = 0; i < shut.size(); i++) {
+            for (int j = i + 1; j < shut.size(); j++) if (shut.get(i).option.goesWith(shut.get(j).option)) return true;
+        }
+        return false;
+    }
+
+    /** The enchantments out of these that make the most of a piece for one kind of hit. */
+    private List<On> choose(Row plain, List<On> can, Case c) {
+        List<On> chosen = new ArrayList<>(2);
+        if (armor) {
+            // What the table is ranked by. Where that stays the same – a piece that blocks everything, toughness that does
+            // nothing against this hit – more is still better: one protection point takes off as much as one of armor.
+            choose(can, chosen, l -> {
+                double points = points(l, c), armor = with(or0(plain, ItemIndex.A_ARMOR), l, a -> a.armor), toughness = with(or0(plain, ItemIndex.A_TOUGH), l, a -> a.toughness);
+                return blocks(armor, toughness, points) * 1e7 + Math.max(-400, Math.min(400, points + armor + toughness / 4));
+            });
+            return chosen;
+        }
+        if (plain.hasValue(ItemIndex.W_DMG)) {
+            List<On> hits = new ArrayList<>(can.size());
+            for (On o : can) if (o.option.hits) hits.add(o);
+            choose(hits, chosen, l -> damage(plain, l, c));
+        }
+        if (plain.hasValue(ItemIndex.W_MINING)) {
+            List<On> mines = new ArrayList<>(2);
+            for (On o : can) if (o.option.mines && !chosen.contains(o)) mines.add(o);
+            choose(mines, chosen, l -> with(0, l, a -> a.mining));
+        }
+        return chosen;
+    }
+
+    private static double points(List<On> on, Case c) {
+        double points = 0;
+        for (On o : on) points += o.option.protection(o.level, c);
+        return points;
+    }
+
+    /** What a weapon with these enchantments does in a second. */
+    private static double damage(Row plain, List<On> on, Case c) {
+        float hit = (float) with(plain.value(ItemIndex.W_DMG), on, a -> a.damage);
+        for (On o : on) hit = o.option.hit(o.level, hit, c);
+        return hit * with(plain.hasValue(ItemIndex.W_SPEED) ? plain.value(ItemIndex.W_SPEED) : 1, on, a -> a.speed);
+    }
+
+    /** What the kinds of hits are compared by: the number a table is ranked by. */
+    private double worth(Row plain, List<On> on, Case c) {
+        if (!armor) return plain.hasValue(ItemIndex.W_DMG) ? damage(plain, on, c) : 0;
+        return blocks(with(or0(plain, ItemIndex.A_ARMOR), on, a -> a.armor), with(or0(plain, ItemIndex.A_TOUGH), on, a -> a.toughness), points(on, c));
     }
 
     /** The piece with the enchantments on it; those it already has stay, and a higher level of its own counts. */
-    private static ItemStack put(ItemStack stack, List<Option> chosen) {
+    private static ItemStack put(ItemStack stack, List<On> chosen) {
         if (chosen.isEmpty()) return stack;
         ItemStack piece = stack.copy();
-        for (Option o : chosen) piece.enchant(o.enchantment, o.level);
+        //#if MC >= 1.20.5
+        for (On o : chosen) piece.enchant(o.option.enchantment, o.level);
+        //#else
+        //$$ // not ItemStack.enchant: it stores the level as a byte
+        //$$ Map<Enchantment, Integer> on = new LinkedHashMap<>(EnchantmentHelper.getEnchantments(piece));
+        //$$ for (On o : chosen) on.merge(o.option.enchantment, o.level, Math::max);
+        //$$ EnchantmentHelper.setEnchantments(on, piece);
+        //#endif
         return piece;
     }
 
-    /** The enchantments on a piece that count, with their levels. */
-    private Map<Option, Integer> on(ItemStack piece) {
-        Map<Option, Integer> out = new java.util.LinkedHashMap<>();
+    /** The enchantments on a piece that change its numbers for a kind of hit, with their levels. */
+    private Map<Option, Integer> on(ItemStack piece, Case c) {
+        Map<Option, Integer> out = new LinkedHashMap<>();
         //#if MC >= 1.20.5
         for (var e : piece.getEnchantments().entrySet()) {
-            Option o = options.get(e.getKey().value());
-            if (o != null) out.put(o, e.getIntValue());
+            Option o = all.get(e.getKey().value());
+            if (o != null && works(o, e.getIntValue(), c)) out.put(o, e.getIntValue());
         }
         //#else
         //$$ for (Map.Entry<Enchantment, Integer> e : EnchantmentHelper.getEnchantments(piece).entrySet()) {
-        //$$     Option o = options.get(e.getKey());
-        //$$     if (o != null) out.put(o, e.getValue());
+        //$$     Option o = all.get(e.getKey());
+        //$$     if (o != null && works(o, e.getValue(), c)) out.put(o, e.getValue());
         //$$ }
         //#endif
         return out;
+    }
+
+    /** False for an enchantment that does nothing in this table for this kind of hit: Smite on a plain one. */
+    private boolean works(Option o, int level, Case c) {
+        if (armor) return o.protects;
+        return o.always(false) || o.hits && o.hit(level, 10, c) > 10.0001f;
     }
 
     // ------------------------------------------------------------------ the numbers
@@ -388,41 +244,70 @@ final class Enchanted {
      * piece, because that is where mods change the answer (Rogues & Warriors makes Sharpness a part of the weapon's own
      * damage).
      */
-    private static float hit(ItemStack piece, Map<Option, Integer> on, float damage) {
+    private static float hit(ItemStack piece, Map<Option, Integer> on, float damage, Case c) {
         //#if MC >= 1.21
-        for (Map.Entry<Option, Integer> e : on.entrySet()) damage = e.getKey().hit(e.getValue(), damage);
+        for (Map.Entry<Option, Integer> e : on.entrySet()) damage = e.getKey().hit(e.getValue(), damage, c);
         return damage;
-        //#elif MC >= 1.20.5
-        //$$ return damage + EnchantmentHelper.getDamageBonus(piece, (net.minecraft.world.entity.EntityType<?>) null);
         //#else
-        //$$ return damage + EnchantmentHelper.getDamageBonus(piece, net.minecraft.world.entity.MobType.UNDEFINED);
+        //$$ return damage + EnchantmentHelper.getDamageBonus(piece, c.target());
         //#endif
     }
 
     /** The protection points of a piece with these enchantments, asked for the same way. */
-    private static double protection(ItemStack piece, Map<Option, Integer> on, Object source) {
+    private static double protection(ItemStack piece, Map<Option, Integer> on, Case c) {
         //#if MC >= 1.21
         double points = 0;
-        for (Map.Entry<Option, Integer> e : on.entrySet()) points += e.getKey().protection(e.getValue(), source);
+        for (Map.Entry<Option, Integer> e : on.entrySet()) points += e.getKey().protection(e.getValue(), c);
         return points;
         //#else
-        //$$ return EnchantmentHelper.getDamageProtection(List.of(piece), (net.minecraft.world.damagesource.DamageSource) source);
+        //$$ return EnchantmentHelper.getDamageProtection(List.of(piece), c.source());
         //#endif
     }
 
     /** A hit of this size is what a piece of armor is measured with. */
-    private static final double HIT = 10;
+    private static final float HIT = 10;
+    /** The game's own rules could not be asked: they are worked out here. */
+    private static boolean rulesFailed;
 
     /**
      * The part of a hit that one piece of armor takes off, in percent: armor and toughness, then the protection of its
-     * enchantments, as the game works it out.
+     * enchantments. The game is asked, because some mods change its rules (Apothic Attributes).
      */
     static double blocks(double armor, double toughness, double protection) {
         if (Double.isInfinite(armor)) return armor > 0 ? 100 : 0;
+        if (!rulesFailed) {
+            try {
+                float left = afterArmor((float) armor, (float) toughness);
+                if (protection > 0) left = CombatRules.getDamageAfterMagicAbsorb(left, (float) protection);
+                if (!Float.isNaN(left) && !Float.isInfinite(left)) return Math.rint((1 - left / HIT) * 1e6) / 1e4;
+            } catch (Throwable t) {
+                rulesFailed = true;
+                BestInPack.LOGGER.warn("The rules for armor of this game cannot be asked – the usual ones are used", t);
+            }
+        }
         double points = Math.max(armor * 0.2, Math.min(20, armor - HIT / (2 + toughness / 4)));
         double left = (1 - Math.min(20, points) / 25) * (1 - Math.max(0, Math.min(20, protection)) / 25);
         return (1 - left) * 100;
     }
+
+    /** What is left of the hit after armor and toughness. */
+    private static float afterArmor(float armor, float toughness) {
+        //#if MC >= 1.21
+        Minecraft client = Minecraft.getInstance();
+        return CombatRules.getDamageAfterAbsorb(client.player, HIT, plainHit(client), armor, toughness);
+        //#elif MC >= 1.20.5
+        //$$ return CombatRules.getDamageAfterAbsorb(HIT, plainHit(Minecraft.getInstance()), armor, toughness);
+        //#else
+        //$$ return CombatRules.getDamageAfterAbsorb(HIT, armor, toughness);
+        //#endif
+    }
+
+    //#if MC >= 1.20.5
+    /** Damage nobody deals: what the player holds must not count (a mace with Breach makes armor weaker). */
+    private static DamageSource plainHit(Minecraft client) {
+        return client.level.damageSources().generic();
+    }
+    //#endif
 
     private static EquipmentSlot slotOf(Row armor) {
         return switch ((int) armor.value(ItemIndex.A_SLOT)) {
@@ -433,47 +318,42 @@ final class Enchanted {
         };
     }
 
-    /** The enchantments that make the most of a piece. */
-    private void pick(Row plain, boolean armor, EquipmentSlot slot, Object source, List<Option> chosen) {
-        ItemStack stack = plain.stack;
-        if (armor) {
-            choose(worn, stack, slot, chosen, c -> {
-                double points = 0;
-                for (Option o : c) points += o.protection(o.level, source);
-                // one protection point takes off as much as one point of armor that works in full
-                return points + with(or0(plain, ItemIndex.A_ARMOR), c, o -> o.armor) + with(or0(plain, ItemIndex.A_TOUGH), c, o -> o.toughness) / 4;
-            });
-        } else {
-            if (plain.hasValue(ItemIndex.W_DMG)) choose(weapon, stack, slot, chosen, c -> {
-                float hit = (float) with(plain.value(ItemIndex.W_DMG), c, o -> o.damage);
-                for (Option o : c) hit = o.hit(o.level, hit);
-                return hit * with(plain.hasValue(ItemIndex.W_SPEED) ? plain.value(ItemIndex.W_SPEED) : 1, c, o -> o.speed);
-            });
-            if (plain.hasValue(ItemIndex.W_MINING)) choose(tool, stack, slot, chosen, c -> with(0, c, o -> o.mining));
-        }
-    }
-
     /**
      * The row of a piece in the table with enchantments. {@code extra} is the position of the column the plain table
      * does not have (what the piece blocks), or -1.
      */
     Row row(Table table, Row plain, int extra) {
-        boolean armor = table.category == Category.ARMOR;
         ItemStack stack = plain.stack;
         EquipmentSlot slot = armor ? slotOf(plain) : EquipmentSlot.MAINHAND;
-        Object source = attack();
-        List<Option> chosen = new ArrayList<>(2);
+        Case in = cases.get(0);
         ItemStack piece = stack;
         Map<Option, Integer> on = Map.of();
         try {
-            pick(plain, armor, slot, source, chosen);
+            List<On> can = new ArrayList<>(4), chosen = List.of();
+            for (Option o : all.fitting(plain, armor, slot)) {
+                On x = counted.get(o);
+                if (x != null) can.add(x);
+            }
+            double most = Double.NaN;
+            if (!can.isEmpty()) for (Case c : cases) {
+                if (c.owner != null && !has(can, c.owner)) continue;
+                List<On> best = choose(plain, can, c);
+                if (c.owner != null && !has(best, c.owner)) continue;   // a plain hit with something better
+                double w = worth(plain, best, c);
+                if (!Double.isNaN(most) && !(w > most + 1e-4)) continue;
+                most = w;
+                chosen = best;
+                in = c;
+            }
             piece = put(stack, chosen);
-            on = on(piece);
+            on = on(piece, in);
         } catch (Throwable t) {
             BestInPack.LOGGER.debug("{} cannot be enchanted here", plain.id, t);
             piece = stack;
+            in = cases.get(0);
         }
         Row row = new Row(plain, piece, table.columns.size());
+        row.how = this;
         for (int i = 0; i < plain.values.length; i++) {
             int to = extra >= 0 && i >= extra ? i + 1 : i;
             row.values[to] = plain.values[i];
@@ -483,27 +363,33 @@ final class Enchanted {
         if (armor) row.before[extra] = blocks(or0(plain, ItemIndex.A_ARMOR), or0(plain, ItemIndex.A_TOUGH), 0);
 
         try {
-            numbers(row, plain, piece, slot, extra, on, source);
+            numbers(row, plain, piece, slot, extra, on, in);
         } catch (Throwable t) {
             BestInPack.LOGGER.debug("The numbers of an enchanted {} cannot be read", plain.id, t);
             on = Map.of();
+            in = cases.get(0);
             System.arraycopy(row.before, 0, row.values, 0, row.values.length);
         }
 
         StringBuilder names = new StringBuilder();
         for (Map.Entry<Option, Integer> e : on.entrySet()) names.append(names.isEmpty() ? "" : ", ").append(e.getKey().name(e.getValue()));
         row.with = names.toString();
+        if (in.owner != null) row.only = in.owner.name();
         if (plain.game != null) {
             // Which numbers the modpack set (overrides.json) is what it was; what enchantments add is not the modpack's.
             row.game = row.values.clone();
             for (int i = 0; i < plain.values.length; i++) if (plain.changed(i)) row.game[shifted(i, extra)] = plain.game[i];
         }
-        plain.enchanted = row;
         return row;
     }
 
+    private static boolean has(List<On> list, Option option) {
+        for (On o : list) if (o.option == option) return true;
+        return false;
+    }
+
     /** What the enchantments on a piece make of its numbers. */
-    private static void numbers(Row row, Row plain, ItemStack piece, EquipmentSlot slot, int extra, Map<Option, Integer> on, Object source) {
+    private static void numbers(Row row, Row plain, ItemStack piece, EquipmentSlot slot, int extra, Map<Option, Integer> on, Case c) {
         boolean armor = extra >= 0;
         if (!on.isEmpty()) {
             // What the enchantments do to the attributes: the piece with them against the piece without.
@@ -519,7 +405,7 @@ final class Enchanted {
             } else {
                 if (row.hasValue(ItemIndex.W_DMG)) {
                     double damage = row.values[ItemIndex.W_DMG] + with.get(ItemIndex.ATTACK_DAMAGE, 1) - without.get(ItemIndex.ATTACK_DAMAGE, 1);
-                    damage += hit(piece, on, (float) damage) - (float) damage;
+                    damage += hit(piece, on, (float) damage, c) - (float) damage;
                     double k = plain.value(ItemIndex.W_DMG) > 0 ? damage / plain.value(ItemIndex.W_DMG) : 1;
                     row.values[ItemIndex.W_DMG] = damage;
                     if (row.hasValue(ItemIndex.W_SPEED)) {
@@ -545,7 +431,7 @@ final class Enchanted {
         }
         if (armor) {
             row.values[extra] = blocks(row.value(shifted(ItemIndex.A_ARMOR, extra)), row.value(shifted(ItemIndex.A_TOUGH, extra)),
-                    on.isEmpty() ? 0 : protection(piece, on, source));
+                    on.isEmpty() ? 0 : protection(piece, on, c));
         }
     }
 

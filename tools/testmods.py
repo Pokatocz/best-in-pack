@@ -78,3 +78,18 @@ url = f[0]["url"]; name = f[0]["filename"]
 with urllib.request.urlopen(url) as r, open(os.path.join(out, name), "wb") as o:
     o.write(r.read())
 print("JEI", name)
+# what this JEI needs next to it (from 26.4 on MezzConfig); Fabric API is in every test install already
+import urllib.parse, zipfile
+inside = zipfile.ZipFile(os.path.join(out, name)).namelist()
+for d in v.get("dependencies", []):
+    if d.get("dependency_type") != "required" or d.get("project_id") in (None, "P7dR8mSH"): continue
+    q = "https://api.modrinth.com/v2/project/%s/version?game_versions=%s&loaders=%s" % (
+        d["project_id"], urllib.parse.quote('["%s"]' % mc), urllib.parse.quote('["%s"]' % loader))
+    vs = json.load(urllib.request.urlopen(urllib.request.Request(q, headers={"User-Agent": "bestinpack-test"})))
+    if not vs:
+        print("no", d["project_id"], "for", loader, mc); continue
+    f = [x for x in vs[0]["files"] if x.get("primary")] or vs[0]["files"]
+    if any(n.endswith(".jar") and f[0]["filename"].split("-")[0] in n for n in inside): continue   # carried inside JEI
+    with urllib.request.urlopen(f[0]["url"]) as r, open(os.path.join(out, f[0]["filename"]), "wb") as o:
+        o.write(r.read())
+    print("needs", f[0]["filename"])

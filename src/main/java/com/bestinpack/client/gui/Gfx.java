@@ -53,6 +53,55 @@ public final class Gfx {
         //#endif
     }
 
+    /** Icons are drawn at a depth of about 150, tooltips at 400: a window in between covers the one and not the other. */
+    private static final float ABOVE = 200;
+
+    /** Draws over everything that was drawn before, icons included, and under the tooltips. Icons in there: {@link #iconAbove}. */
+    public static void above(GuiGraphics g, Runnable draw) {
+        //#if MC >= 1.21.6
+        //$$ g.nextStratum();
+        //$$ draw.run();
+        //#else
+        g.pose().pushPose();
+        g.pose().translate(0, 0, ABOVE);
+        draw.run();
+        g.pose().popPose();
+        //#endif
+    }
+
+    /** The icon of an item in what {@link #above} draws. */
+    public static void iconAbove(GuiGraphics context, ItemStack stack, int x, int y) {
+        //#if MC < 1.19.4
+        //$$ // Before 1.19.4 icons know nothing of the pose, they have a depth of their own.
+        //$$ net.minecraft.client.renderer.entity.ItemRenderer items = net.minecraft.client.Minecraft.getInstance().getItemRenderer();
+        //$$ float depth = items.blitOffset;
+        //$$ items.blitOffset = depth + ABOVE;
+        //$$ context.renderItem(stack, x, y);
+        //$$ items.blitOffset = depth;
+        //#else
+        context.renderItem(stack, x, y);
+        //#endif
+    }
+
+    /** The small arrow of a line that leads on, or of the way back: 4 by 7. */
+    public static void arrow(GuiGraphics g, int x, int y, boolean right, int color) {
+        for (int row = 0; row < 7; row++) {
+            int in = Math.min(row, 6 - row), from = Math.max(0, in - 1), to = in + 1;
+            if (right) g.fill(x + from, y + row, x + to, y + row + 1, color);
+            else g.fill(x + 4 - to, y + row, x + 4 - from, y + row + 1, color);
+        }
+    }
+
+    /** The sound of a button. */
+    public static void clickSound() {
+        //#if MC >= 26.4
+        //$$ net.minecraft.client.gui.components.AbstractWidget.playButtonClickSound(net.minecraft.client.Minecraft.getInstance().getSoundManager());
+        //#else
+        net.minecraft.client.Minecraft.getInstance().getSoundManager().play(
+                net.minecraft.client.resources.sounds.SimpleSoundInstance.forUI(net.minecraft.sounds.SoundEvents.UI_BUTTON_CLICK, 1f));
+        //#endif
+    }
+
     /** Draws texts in one go: up to 1.21.1 each text is a draw call of its own otherwise, two hundred for a full list. */
     public static void batched(GuiGraphics g, Runnable texts) {
         //#if MC >= 1.20 && MC < 1.21.2

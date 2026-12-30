@@ -9,6 +9,8 @@
 # FABRIC_LOADER=0.14.9 starts Fabric with that loader instead of the newest one, FABRIC_API=<Modrinth version number>
 # with that Fabric API, FORGE_BUILD=40.0.47 (NEOFORGE_BUILD=26.3.0.118) installs that Forge (NeoForge) build instead of
 # the one in tools/targets.py.
+# TESTDISPLAY=:98 uses another X display than :99 (a larger one). SELFTEST_ARGS="-D..." are more arguments for the self-test.
+# OPTIONS="overrideWidth:640\noverrideHeight:480\n" adds lines to options.txt (a small window).
 # Prints one line: "prodcheck <loader> <mc>: OK ..." or "... FAILED ..."; the game folder (PRODDIR, default
 # /tmp/prodcheck) keeps run.log and title.png and is otherwise deleted unless KEEP=1.
 L="$1"; MC="$2"; JAR=$(realpath "$3"); EXTRA="$4"
@@ -21,6 +23,8 @@ fail() { echo "prodcheck $L $MC: FAILED $*"; exit 1; }
 pkill -KILL -f "gameDir $W" 2>/dev/null
 rm -rf "$W"; mkdir -p "$W/versions/$MC" "$W/mods" "$W/assets/indexes"
 echo '{"profiles":{}}' > "$W/launcher_profiles.json"
+# PRODSHARED=<dir>: one folder for the assets and libraries of all installs instead of a copy in each of them.
+[ -n "$PRODSHARED" ] && { mkdir -p "$PRODSHARED/objects" "$PRODSHARED/libraries"; ln -s "$PRODSHARED/objects" "$W/assets/objects"; ln -s "$PRODSHARED/libraries" "$W/libraries"; }
 # PRODCACHE=<dir>: keep the installed game (versions, libraries, assets, Fabric API) of each loader + game version
 # there after its first run and copy it back for the next ones, instead of downloading and installing it again.
 CACHE=; [ -n "$PRODCACHE" ] && CACHE="$PRODCACHE/$L-$MC${FABRIC_LOADER:+-loader$FABRIC_LOADER}${FABRIC_API:+-api$FABRIC_API}${FORGE_BUILD:+-forge$FORGE_BUILD}"
@@ -50,8 +54,11 @@ open(os.path.join(W, "assets", "indexes", v["assetIndex"]["id"] + ".json"), "wb"
 # only warns about those, while a missing texture or resource pack crashes 1.21.4+ on the title screen
 def asset(o):
     h = o["hash"]; path = os.path.join(W, "assets", "objects", h[:2], h)
+    if os.path.exists(path) and os.path.getsize(path) == o["size"]: return
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "wb").write(get("https://resources.download.minecraft.net/%s/%s" % (h[:2], h)))
+    part = "%s.%d" % (path, os.getpid())
+    open(part, "wb").write(get("https://resources.download.minecraft.net/%s/%s" % (h[:2], h)))
+    os.replace(part, path)
 from concurrent.futures import ThreadPoolExecutor
 wanted = [o for k, o in json.loads(index)["objects"].items() if "/sounds/" not in k and "/lang/" not in k]
 with ThreadPoolExecutor(8) as ex: list(ex.map(asset, wanted))
@@ -94,8 +101,8 @@ VID=$(ls "$W/versions" | grep -v "^$MC$" | head -1)
 [ -n "$CACHE" ] && [ -z "$CACHED" ] && { rm -rf "$CACHE"; mkdir -p "$CACHE/mods"; cp -a "$W/mods/." "$CACHE/mods/"; }
 cp "$JAR" "$W/mods/"
 [ -n "$EXTRA" ] && cp "$EXTRA"/*.jar "$W/mods/" 2>/dev/null
-printf "onboardAccessibility:false\nnarrator:0\ntutorialStep:none\njoinedFirstServer:true\nskipMultiplayerWarning:true\n" > "$W/options.txt"
-export DISPLAY=:99 XDG_RUNTIME_DIR=/tmp/xdg LIBGL_ALWAYS_SOFTWARE=1 JAVA_TOOL_OPTIONS=
+printf "onboardAccessibility:false\nnarrator:0\ntutorialStep:none\njoinedFirstServer:true\nskipMultiplayerWarning:true\n$OPTIONS" > "$W/options.txt"
+export DISPLAY=${TESTDISPLAY:-:99} XDG_RUNTIME_DIR=/tmp/xdg LIBGL_ALWAYS_SOFTWARE=1 JAVA_TOOL_OPTIONS=
 export SDL_VIDEO_FORCE_EGL=1 SDL_VIDEO_X11_FORCE_EGL=1   # 26.3 opens its window through SDL: EGL works under Xvfb, GLX does not
 mkdir -p /tmp/xdg
 pgrep -x Xvfb >/dev/null || (Xvfb :99 -screen 0 1280x720x24 +extension GLX +render -noreset >/dev/null 2>&1 &)
@@ -105,7 +112,7 @@ savecache() {   # the install as it is after a run: with the libraries the launc
   [ -n "$CACHE" ] && [ -z "$CACHED" ] && [ -d "$W/libraries" ] && cp -a "$W/versions" "$W/assets" "$W/libraries" "$CACHE/" && touch "$CACHE/ready"
 }
 if [ "$SELFTEST" = "true" ]; then
-  JAVA="$JAVA_BIN" timeout ${SMOKE_TIMEOUT:-1200} python3 "$TOOLS/prodlaunch.py" "$W" "$VID" -Dbestinpack.selftest=true > "$W/run.log" 2>&1 &
+  JAVA="$JAVA_BIN" timeout ${SMOKE_TIMEOUT:-1200} python3 "$TOOLS/prodlaunch.py" "$W" "$VID" -Dbestinpack.selftest=true $SELFTEST_ARGS > "$W/run.log" 2>&1 &
   PID=$!
   # A loader that refuses the mods (a recipe viewer built for a newer game or loader version) shows an error screen
   # and the self-test never starts: stop then instead of waiting for the timeout.

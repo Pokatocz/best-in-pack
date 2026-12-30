@@ -71,7 +71,7 @@ public final class JoinMessages {
         KeyMapping key = BestInPackClient.openKey;
         MutableComponent msg;
         if (key != null && !key.isUnbound()) {
-            Component name = key.getTranslatedKeyMessage().copy().withStyle(ChatFormatting.WHITE);
+            Component name = Keys.name(key).copy().withStyle(ChatFormatting.WHITE);
             msg = Component.translatable("bestinpack.chat.welcome.key", name);
         } else if (cfg.inventoryButton) {
             msg = Component.translatable("bestinpack.chat.welcome.button");
@@ -121,7 +121,7 @@ public final class JoinMessages {
         List<Component> others = conflictsOf(key, all);
         conflictWarned = true;
         if (others.isEmpty()) return false;
-        BestInPack.LOGGER.info("Key {} of Best in Pack is also used by: {}", key.getTranslatedKeyMessage().getString(),
+        BestInPack.LOGGER.info("Key {} of Best in Pack is also used by: {}", Keys.name(key).getString(),
                 others.stream().map(Component::getString).collect(Collectors.joining(", ")));
         MutableComponent list = Component.empty();
         for (int i = 0; i < Math.min(others.size(), MAX_CONFLICTS_LISTED); i++) {
@@ -131,7 +131,7 @@ public final class JoinMessages {
         if (others.size() > MAX_CONFLICTS_LISTED) {
             list.append(" ").append(Component.translatable("bestinpack.chat.keyconflict.more", others.size() - MAX_CONFLICTS_LISTED));
         }
-        Component name = key.getTranslatedKeyMessage().copy().withStyle(ChatFormatting.WHITE);
+        Component name = Keys.name(key).copy().withStyle(ChatFormatting.WHITE);
         chat(client, prefix()
                 .append(Component.translatable("bestinpack.chat.keyconflict", name, list).withStyle(ChatFormatting.YELLOW))
                 .withStyle(offHint("keyConflictWarning")));
@@ -148,6 +148,14 @@ public final class JoinMessages {
             out.add(Keys.categoryName(other).copy().append(": ").append(Component.translatable(other.getName())));
         }
         return out;
+    }
+
+    // ------------------------------------------------------------------ the settings files
+
+    /** The files were edited and something is wrong with them. The rankings screen says so itself when it is open. */
+    public static void trouble(Minecraft client) {
+        String trouble = Config.trouble();
+        if (trouble != null) chat(client, prefix().append(Component.literal(trouble).withStyle(ChatFormatting.RED)));
     }
 
     // ------------------------------------------------------------------ shared

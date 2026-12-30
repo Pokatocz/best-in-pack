@@ -30,6 +30,7 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -41,9 +42,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The rankings screen. Kept deliberately small: tabs, a search box, "Have" and "Details" toggles,
- * filter chips where they help (armor slot, tool type), and a table with only the essential columns
- * unless Details is on. Rows with identical stats are collapsed into one line.
+ * The rankings screen. Kept deliberately small: tabs, under them the types as icons (armor slot, tool type), a search box
+ * and "Options", and a table with only the essential columns. Everything that is switched on now and then is in the menu
+ * under "Options" ({@link OptionsMenu}). Rows with identical stats are collapsed into one line.
  *
  * The "#" column is the row's place in the list as shown right now (after search, chip and sort); a group of
  * identical items is one row. The Shift-tooltip reports the fixed rank within the whole tab/chip instead.
@@ -53,16 +54,19 @@ public class BestInPackScreen extends Screen {
     private static final int HEADER_H = 14;
     private static final int HEADER_PAD = 6; // left + right padding of a header label
     private static final int TAB_Y = 22;
-    private static final int TOOLS_Y = 48;
-    private static final int CHIPS_Y = 72;
-    private static final int CHIP_H = 16;
+    private static final int TOOLS_Y = 46;
+    private static final int TOOLS_MAX_W = 560;
+    private static final int BUTTON_H = 20;
+    private static final int PANEL_PAD = 4; // the panel reaches this far beyond the columns, left and right
     private static final int BOTTOM_PAD = 46;
     private static final int SCROLLBAR_W = 6;
     private static final int HSCROLL_H = 6;
-    private static final int ENCHANTED_GAP = 8;
     private static final int ITEM_MIN_W = 140;
     private static final int ITEM_MAX_W = 260;
-
+    private static final int ITEM_FINE_W = 180, TEXT_FINE_W = 90; // with this much room for the names, the table stays in line with the row above
+    private static final int MOD_MIN_W = 60, TEXT_MIN_W = 50;
+    /** Laid over everything but the menu and its button while that is open. */
+    private static final int DIM = 0x70000000;
 
     private static final String ELLIPSIS = "…";
     private static final String ARROW_DOWN = "▼", ARROW_UP = "▲";
@@ -126,12 +130,15 @@ public class BestInPackScreen extends Screen {
     private static final Map<Category, String> lastFacet = new EnumMap<>(Category.class);
 
     private final Screen parent;
-    private final Config config = Config.reload();
-    private final Theme theme = Theme.of(config.style == null ? Config.Style.DARK : config.style);
+    private Config config = Config.current();
+    private Theme theme = Theme.of(config.style);
     /** What the modpack set in overrides.json is shown as such (its "showMarks"). */
-    private final boolean marks = com.bestinpack.config.Overrides.get().showMarks;
-    private boolean overrideProblemsShown;
-    private final int rowH = theme.rowH();
+    private boolean marks = com.bestinpack.config.Overrides.get().showMarks;
+    private int rowH = theme.rowH();
+    /** The settings are those of this edit of the files ({@link Config#edits}); a newer one is taken over at once. */
+    private int edits = Config.edits();
+    /** What is wrong with the files was said. */
+    private boolean troubleShown;
     private Category category = config.rememberTab ? lastCategory : Category.FOOD;
     private Table table;
     private final List<Group> visible = new ArrayList<>();
@@ -139,7 +146,7 @@ public class BestInPackScreen extends Screen {
     private boolean sortDesc = true;
     private boolean haveOnly = false;
     private boolean details = lastDetails != null ? lastDetails : config.detailsByDefault;
-    /** The "Enchanted" switch: armor and weapons with the best enchantments they can have. */
+    /** The switch "Best enchantments": armor and weapons with the best enchantments they can have. */
     private boolean enchanted = lastEnchanted;
     /** The rankings that are shown ({@link ItemIndex#version}); when there are newer ones, the list is made again. */
     private int version = -1;
@@ -190,9 +197,9 @@ public class BestInPackScreen extends Screen {
      * felt as a hitch in every new part of the list. What does not fit into a frame follows in the next ones.
      */
     private static final long NEW_ICONS_PER_FRAME = 3_000_000L; // nanoseconds
-    /** The lines whose icon was drawn in the last frame and in this one. */
-    private Set<Group> iconsBefore = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-    private Set<Group> iconsNow = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** The icons that were drawn in the last frame and in this one ({@link #iconOf}). */
+    private Set<Object> iconsBefore = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private Set<Object> iconsNow = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private long newIconTime;
     private int iconsWaiting;
     /** Icons that will be needed soon, loaded while the list rests (see {@link #prepareIcons}). */
@@ -208,14 +215,17 @@ public class BestInPackScreen extends Screen {
     private double dragGrab;
 
     private EditBox searchField;
-    private Button haveButton;
-    private Button detailsButton;
-    private Button helpButton;
-    /** Only in the tabs of things that can be enchanted. */
-    private Button enchantButton;
+    private Button optionsButton;
+    /** The menu under that button while it is open. */
+    private OptionsMenu menu;
     private final Map<Category, Button> tabButtons = new EnumMap<>(Category.class);
     private final List<Button> chipButtons = new ArrayList<>();
     private final Map<String, Button> chipByFacet = new HashMap<>();
+    /** The pictures on the buttons of the types. */
+    private final Map<Button, ItemStack> chipIcons = new java.util.LinkedHashMap<>();
+
+    /** The tabs, the row under them and the table share their left and right edges. */
+    private int toolsX, toolsW;
 
     // Layout computed in layoutColumns()
     private int headerY;
@@ -279,23 +289,21 @@ public class BestInPackScreen extends Screen {
     @Override
     protected void init() {
         ItemIndex.look();
+        toolsW = Math.min(this.width - 2 * margin(), TOOLS_MAX_W);
+        toolsX = (this.width - toolsW) / 2;
         tabButtons.clear();
-        int tabW = Math.min(92, (this.width - 40) / Category.values().length), gap = 4;
-        int totalTabs = Category.values().length * tabW + (Category.values().length - 1) * gap;
-        int tx = (this.width - totalTabs) / 2;
+        int tabs = Category.values().length, gap = 4, n = 0;
         for (Category cat : Category.values()) {
+            // what cannot be shared out evenly is spread over the tabs, so that the last one ends at the edge
+            int left = toolsX + n * (toolsW + gap) / tabs, right = toolsX + ++n * (toolsW + gap) / tabs - gap;
             Button b = Button.builder(cat.label(), btn -> switchCategory(cat))
-                    .bounds(tx, TAB_Y, tabW, 20).build();
+                    .bounds(left, TAB_Y, right - left, BUTTON_H).build();
             tabButtons.put(cat, b);
             this.addRenderableWidget(b);
-            tx += tabW + gap;
         }
 
-        int toolsW = Math.min(this.width - 20, 560);
-        int toolsX = (this.width - toolsW) / 2;
-        int haveW = 50, detailsW = 56, smallW = 20;
-        int searchW = toolsW - haveW - detailsW - smallW - 12;
-        searchField = new EditBox(this.font, toolsX, TOOLS_Y, searchW, 20, Component.translatable("bestinpack.search.hint"));
+        // Its left edge follows the buttons of the types (buildChips).
+        searchField = new EditBox(this.font, toolsX, TOOLS_Y, 100, BUTTON_H, Component.translatable("bestinpack.search.hint"));
         searchField.setMaxLength(100);
         searchField.setHint(Component.translatable("bestinpack.search.hint"));
         searchField.setValue(search);
@@ -305,44 +313,25 @@ public class BestInPackScreen extends Screen {
         });
         this.addRenderableWidget(searchField);
 
-        int bx = toolsX + searchW + 4;
-        haveButton = Button.builder(haveLabel(), btn -> {
-            haveOnly = !haveOnly;
-            btn.setMessage(haveLabel());
-            applyFilter();
-        }).bounds(bx, TOOLS_Y, haveW, 20).build();
-        haveButton.setTooltip(Tooltip.create(Component.translatable("bestinpack.button.have.tooltip")));
-        this.addRenderableWidget(haveButton);
-        bx += haveW + 4;
-
-        detailsButton = Button.builder(detailsLabel(), btn -> {
-            details = !details;
-            lastDetails = details;
-            btn.setMessage(detailsLabel());
-            hScroll = 0;
-            layoutColumns();
-            applyFilter();
-        }).bounds(bx, TOOLS_Y, detailsW, 20).build();
-        detailsButton.setTooltip(Tooltip.create(Component.translatable("bestinpack.button.details.tooltip")));
-        this.addRenderableWidget(detailsButton);
-        bx += detailsW + 4;
-
-        helpButton = Button.builder(Component.literal("?"), btn -> {}).bounds(bx, TOOLS_Y, smallW, 20).build();
-        helpButton.setTooltip(Tooltip.create(helpText()));
-        this.addRenderableWidget(helpButton);
+        Component options = Component.translatable("bestinpack.button.options");
+        int optionsW = Math.max(64, this.font.width(options) + 16);
+        optionsButton = Button.builder(options, btn -> openMenu())
+                .bounds(toolsX + toolsW - optionsW, TOOLS_Y, optionsW, BUTTON_H).build();
+        this.addRenderableWidget(optionsButton);
 
         this.addRenderableWidget(Button.builder(Component.translatable("bestinpack.button.done"), btn -> this.onClose())
-                .bounds(this.width / 2 - 50, this.height - 26, 100, 20).build());
+                .bounds(this.width / 2 - 50, this.height - 26, 100, BUTTON_H).build());
 
         // Settings live in config/bestinpack/ – the gear opens that folder, like JEI's wrench.
+        int gearX = this.width - margin() - 20;
         //#if MC >= 1.20.2
-        ImageButton gear = new ImageButton(this.width - 30, this.height - 26, 20, 20, GEAR,
+        ImageButton gear = new ImageButton(gearX, this.height - 26, 20, 20, GEAR,
                 btn -> {
                     prepareConfigFolder();
                     Gfx.openFolder(Config.dir());
                 }, Component.translatable("bestinpack.button.config"));
         //#else
-        //$$ ImageButton gear = new ImageButton(this.width - 30, this.height - 26, 20, 20, 0, 0, 20, GEAR_TEXTURE, 20, 40,
+        //$$ ImageButton gear = new ImageButton(gearX, this.height - 26, 20, 20, 0, 0, 20, GEAR_TEXTURE, 20, 40,
         //$$         btn -> {
         //$$             prepareConfigFolder();
         //$$             Gfx.openFolder(Config.dir());
@@ -352,12 +341,44 @@ public class BestInPackScreen extends Screen {
         this.addRenderableWidget(gear);
 
         loadTable();
-        int problems = com.bestinpack.config.Overrides.get().problems.size();
-        if (problems > 0 && !overrideProblemsShown) {
-            overrideProblemsShown = true;
-            setStatus(Component.translatable("bestinpack.status.overrides", problems).withStyle(ChatFormatting.RED), 10000);
+        String trouble = Config.trouble();
+        if (trouble != null && !troubleShown) {
+            troubleShown = true;
+            setStatus(Component.literal(trouble).withStyle(ChatFormatting.RED), 15000);
+            Config.troubleSaid();
         }
         jump();
+    }
+
+    /** The room left at both sides: little in a small window, where the table needs every pixel. */
+    private int margin() {
+        return this.width < 460 ? 4 : 8;
+    }
+
+    /** The files were edited and saved while this screen is open: it goes on with the new settings, at the same place. */
+    private void settingsEdited() {
+        edits = Config.edits();
+        Config now = Config.get();
+        if (now.detailsByDefault != config.detailsByDefault) {
+            details = now.detailsByDefault;
+            lastDetails = null;
+        }
+        double down = scroll / rowH;
+        config = now;
+        theme = Theme.of(config.style);
+        rowH = theme.rowH();
+        marks = com.bestinpack.config.Overrides.get().showMarks;
+        troubleShown = false;
+        if (menu != null) menu.restyle(theme);
+        setStatus(Component.translatable("bestinpack.status.edited").withStyle(ChatFormatting.GREEN));
+        // the way the game does it when the window gets another size, so that other mods notice it as well
+        //#if MC >= 1.21.11
+        //$$ this.resize(this.width, this.height);
+        //#else
+        this.resize(this.minecraft, this.width, this.height);
+        //#endif
+        scroll = down * rowH;
+        clampScroll();
     }
 
     /** Goes to the item the screen was opened over, if it was. */
@@ -380,7 +401,6 @@ public class BestInPackScreen extends Screen {
         search = "";
         searchField.setValue("");
         haveOnly = false;
-        haveButton.setMessage(haveLabel());
         sortCol = table.sortFor(facet);
         sortDesc = table.columns.get(sortCol).descDefault();
         applyFilter();
@@ -402,12 +422,60 @@ public class BestInPackScreen extends Screen {
         return false;
     }
 
-    /** Four short lines – a taller tooltip does not fit on small windows. */
-    /** One short line per control – "what you do: what happens". */
-    private Component helpText() {
+    // ---- the menu under "Options"
+
+    private void openMenu() {
+        if (menu != null) {
+            closeMenu();
+            return;
+        }
+        menu = new OptionsMenu(this, this.font, theme, category);
+        placeMenu();
+    }
+
+    void placeMenu() {
+        if (menu != null) menu.place(optionsButton.getX() + optionsButton.getWidth(), TOOLS_Y + BUTTON_H + 4, this.width, this.height);
+    }
+
+    private void closeMenu() {
+        if (menu == null) return;
+        menu = null;
+        Config.get().saveEnchantments(true);
+    }
+
+    boolean haveOnlyOn() {
+        return haveOnly;
+    }
+
+    void toggleHave() {
+        haveOnly = !haveOnly;
+        applyFilter();
+    }
+
+    boolean detailsOn() {
+        return details;
+    }
+
+    void toggleDetails() {
+        details = !details;
+        lastDetails = details;
+        hScroll = 0;
+        layoutColumns();
+        applyFilter();
+    }
+
+    /** True in the tabs of things that can be enchanted. */
+    boolean canEnchant() {
+        return ItemIndex.enchantedTable(category) != null;
+    }
+
+    boolean enchantedOn() {
+        return enchanted;
+    }
+
+    /** What can be done on this screen and what the colours mean, one line each: "what you do: what happens". */
+    List<String> controls() {
         List<Component> lines = new ArrayList<>();
-        // Title line: Minecraft leaves a small gap under the first tooltip line, so give it a heading.
-        lines.add(Component.translatable("bestinpack.help.title").withStyle(ChatFormatting.GRAY));
         lines.add(Component.translatable("bestinpack.help.sort"));
         if (RecipeViewers.available() != null) {
             lines.add(Component.translatable("bestinpack.help.click", RecipeViewers.recipeKeyName()));
@@ -418,8 +486,8 @@ public class BestInPackScreen extends Screen {
         lines.add(Component.translatable("bestinpack.help.filter"));
         if (config.openKeyInMenus) {
             Component key = com.bestinpack.client.BestInPackClient.openKey != null
-                    ? com.bestinpack.client.BestInPackClient.openKey.getTranslatedKeyMessage() : Component.literal("B");
-            lines.add(Component.empty().append(key.copy().withStyle(ChatFormatting.YELLOW)).append(Component.translatable("bestinpack.help.jump")));
+                    ? com.bestinpack.client.Keys.name(com.bestinpack.client.BestInPackClient.openKey) : Component.literal("B");
+            lines.add(Component.literal("§e" + key.getString() + "§r" + Component.translatable("bestinpack.help.jump").getString()));
         }
         switch (config.tooltipRank) {
             case SHIFT -> lines.add(Component.translatable("bestinpack.help.shift"));
@@ -429,26 +497,14 @@ public class BestInPackScreen extends Screen {
         lines.add(Component.translatable("bestinpack.help.green"));
         lines.add(Component.translatable("bestinpack.help.plus"));
         if (marks && !com.bestinpack.config.Overrides.get().isEmpty()) lines.add(Component.translatable("bestinpack.help.mark"));
-        MutableComponent t = Component.empty();
-        for (int i = 0; i < lines.size(); i++) {
-            if (i > 0) t.append("\n");
-            t.append(lines.get(i));
-        }
-        return t;
-    }
-
-    private Component haveLabel() {
-        Component base = Component.translatable("bestinpack.button.have");
-        return haveOnly ? Component.literal("✔ ").append(base) : base;
-    }
-
-    private Component detailsLabel() {
-        Component base = Component.translatable("bestinpack.button.details");
-        return details ? Component.literal("✔ ").append(base) : base;
+        List<String> out = new ArrayList<>(lines.size());
+        for (Component line : lines) out.add(line.getString());
+        return out;
     }
 
     private void switchCategory(Category cat) {
         if (cat == category) return;
+        closeMenu();
         rememberSort();
         category = cat;
         lastCategory = cat;
@@ -494,6 +550,7 @@ public class BestInPackScreen extends Screen {
         carriedFor = null;
         buildChips();
         layoutColumns();
+        placeMenu();
         applyFilter();
     }
 
@@ -514,7 +571,7 @@ public class BestInPackScreen extends Screen {
         jump();
     }
 
-    private void toggleEnchanted() {
+    void toggleEnchanted() {
         rememberSort();
         sortCol = -1;
         enchanted = !enchanted;
@@ -524,58 +581,59 @@ public class BestInPackScreen extends Screen {
         loadTable();
     }
 
-    private Component enchantedLabel(boolean small) {
-        Component base = Component.translatable(small ? "bestinpack.button.enchanted.short" : "bestinpack.button.enchanted");
-        return enchanted ? Component.literal("✔ ").append(base) : base;
-    }
-
+    /** The types of the tab as buttons at the left of the search box, which gets the rest of the row. */
     private void buildChips() {
         for (Button b : chipButtons) this.removeWidget(b);
         chipButtons.clear();
         chipByFacet.clear();
-        enchantButton = null;
-        if (table == null || table.facets().isEmpty()) return;
-
-        List<String> labels = new ArrayList<>();
-        labels.add(null);
-        labels.addAll(table.facets());
-        int total = 0;
-        int[] widths = new int[labels.size()];
-        for (int i = 0; i < labels.size(); i++) {
-            widths[i] = this.font.width(chipText(labels.get(i))) + 12;
-            total += widths[i] + 3;
+        chipIcons.clear();
+        int x = toolsX;
+        if (table != null && !table.facets().isEmpty()) {
+            x = addChip(null, x);
+            for (String f : table.facets()) x = addChip(f, x);
+            x += 4;
         }
-        // The switch for enchantments sits at the end of the row, a little apart from the chips. It is measured with its
-        // check mark, so that nothing moves when it is clicked.
-        boolean canEnchant = ItemIndex.enchantedTable(category) != null, small = false;
-        int enchantW = 0;
-        if (canEnchant) {
-            int mark = this.font.width("✔ ") + 12;
-            enchantW = this.font.width(Component.translatable("bestinpack.button.enchanted")) + mark;
-            if (total + ENCHANTED_GAP + enchantW > this.width - 8) {
-                small = true;
-                enchantW = this.font.width(Component.translatable("bestinpack.button.enchanted.short")) + mark;
-            }
-            total += ENCHANTED_GAP + enchantW;
-        }
-        int x = Math.max(2, (this.width - total) / 2);
-        for (int i = 0; i < labels.size(); i++) {
-            String f = labels.get(i);
-            Button b = Button.builder(chipText(f), btn -> selectFacet(f))
-                    .bounds(x, CHIPS_Y, widths[i], CHIP_H).build();
-            chipButtons.add(b);
-            chipByFacet.put(f == null ? "" : f, b);
-            this.addRenderableWidget(b);
-            x += widths[i] + 3;
-        }
-        if (canEnchant) {
-            enchantButton = Button.builder(enchantedLabel(small), btn -> toggleEnchanted())
-                    .bounds(x + ENCHANTED_GAP, CHIPS_Y, enchantW, CHIP_H).build();
-            enchantButton.setTooltip(Tooltip.create(Component.translatable("bestinpack.button.enchanted.tooltip")));
-            chipButtons.add(enchantButton);
-            this.addRenderableWidget(enchantButton);
-        }
+        searchField.setX(x);
+        searchField.setWidth(optionsButton.getX() - 4 - x);
         updateChipStates();
+    }
+
+    /** The button of a type: its picture, with the name as a tooltip. Returns where the next one goes. */
+    private int addChip(String f, int x) {
+        Component name = chipText(f);
+        Item picture = f == null || Minecraft.getInstance().level == null ? null : chipPicture(f);
+        int w = picture != null ? BUTTON_H : Math.max(24, this.font.width(name) + 8);
+        Button b = Button.builder(picture != null ? Component.empty() : name, btn -> selectFacet(f))
+                .bounds(x, TOOLS_Y, w, BUTTON_H).build();
+        if (picture != null) {
+            b.setTooltip(Tooltip.create(name));
+            chipIcons.put(b, new ItemStack(picture));
+        }
+        chipButtons.add(b);
+        chipByFacet.put(f == null ? "" : f, b);
+        this.addRenderableWidget(b);
+        return x + w + 2;
+    }
+
+    private static Item chipPicture(String f) {
+        return switch (f) {
+            case "Head" -> Items.DIAMOND_HELMET;
+            case "Chest" -> Items.DIAMOND_CHESTPLATE;
+            case "Legs" -> Items.DIAMOND_LEGGINGS;
+            case "Feet" -> Items.DIAMOND_BOOTS;
+            case "Weapons" -> Items.DIAMOND_SWORD;
+            case "Pickaxes" -> Items.DIAMOND_PICKAXE;
+            case "Axes" -> Items.DIAMOND_AXE;
+            case "Shovels" -> Items.DIAMOND_SHOVEL;
+            case "Hoes" -> Items.DIAMOND_HOE;
+            default -> null;
+        };
+    }
+
+    /** Something was set in the list of enchantments: the index notices it in the next tick. Whoever sets something wants to see it. */
+    void enchantmentsChanged() {
+        if (!enchanted) toggleEnchanted();
+        else placeMenu();
     }
 
     private Component chipText(String f) {
@@ -610,8 +668,9 @@ public class BestInPackScreen extends Screen {
      * left as they are – they may have been edited since this screen read them.
      */
     public void prepareConfigFolder() {
-        config.ensureFile();
-        com.bestinpack.config.Overrides.get(); // writes overrides.json when there is none
+        Config.get().saveEnchantments(true);
+        Config.get().ensureFile();
+        com.bestinpack.config.Overrides.ensureFile();
     }
 
     /** The row of a piece of gear in the table that is shown (with or without enchantments), or null. */
@@ -714,8 +773,7 @@ public class BestInPackScreen extends Screen {
     }
 
     private void layoutColumns() {
-        boolean chips = table != null && !table.facets().isEmpty();
-        headerY = chips ? CHIPS_Y + CHIP_H + 8 : TOOLS_Y + 26;
+        headerY = TOOLS_Y + BUTTON_H + 6;
         listTop = headerY + HEADER_H + 2;
         listBottom = this.height - BOTTOM_PAD;
         if (table == null) {
@@ -723,7 +781,8 @@ public class BestInPackScreen extends Screen {
             scrollCols = List.of();
             return;
         }
-        int available = this.width - 16 - SCROLLBAR_W;
+        int beside = 2 * PANEL_PAD + SCROLLBAR_W;
+        int available = this.width - 2 * margin() - beside;
         List<Column> frozen = new ArrayList<>();
         List<Column> scrolling = new ArrayList<>();
         for (Column c : table.columns) {
@@ -782,7 +841,35 @@ public class BestInPackScreen extends Screen {
                 deficit -= cut;
             }
         }
-        int itemW = Mth.clamp(available - rankW - scrollTotalW, ITEM_MIN_W, ITEM_MAX_W);
+        // In a small window the mod names and the texts give up a little more where that is enough to do without scrolling:
+        // the tooltip of a cell has all that was cut off.
+        int[] least = new int[widths.length];
+        int spare = 0;
+        for (int i = 0; i < widths.length; i++) {
+            Column c = scrolling.get(i);
+            boolean longText = c.kind() == Column.Kind.TEXT && c.width() > 70;
+            least[i] = Math.min(widths[i], c.kind() == Column.Kind.MOD ? MOD_MIN_W : longText ? TEXT_MIN_W : widths[i]);
+            spare += widths[i] - least[i];
+        }
+        for (int i = 0; i < widths.length && deficit > 0 && deficit <= spare; i++) {
+            int cut = Math.min(deficit, widths[i] - least[i]);
+            widths[i] -= cut;
+            scrollTotalW -= cut;
+            deficit -= cut;
+            spare -= cut;
+        }
+        // The table is as wide as the row above it, so that their edges are in line, and the names take what is left. Only
+        // when that is too little for them (all columns) it gets wider, on both sides. A long text gives up a little for it.
+        int left = available - rankW - scrollTotalW, inLine = toolsW - beside - rankW - scrollTotalW;
+        for (int i = 0; i < widths.length && inLine < left; i++) {
+            int more = ITEM_FINE_W - inLine;
+            if (more <= 0 || scrolling.get(i).kind() != Column.Kind.TEXT || widths[i] - more < TEXT_FINE_W) continue;
+            widths[i] -= more;
+            scrollTotalW -= more;
+            left += more;
+            inLine += more;
+        }
+        int itemW = Math.max(ITEM_MIN_W, inLine >= ITEM_FINE_W ? inLine : Math.max(inLine, Math.min(left, ITEM_MAX_W)));
         frozenTotalW = rankW + itemW;
         viewportW = Math.max(40, Math.min(scrollTotalW, available - frozenTotalW));
         tableW = frozenTotalW + viewportW;
@@ -1009,11 +1096,11 @@ public class BestInPackScreen extends Screen {
     }
 
     private int panelLeft() {
-        return tableX - 4;
+        return tableX - PANEL_PAD;
     }
 
     private int panelRight() {
-        return tableX + tableW + 4;
+        return tableX + tableW + PANEL_PAD;
     }
 
     /** [x, y, w, h] of the vertical thumb, or null when nothing scrolls. The track sits just outside the panel. */
@@ -1138,6 +1225,7 @@ public class BestInPackScreen extends Screen {
     @Override
     public void tick() {
         super.tick();
+        if (edits != Config.edits()) settingsEdited();
         if (version != ItemIndex.version()) refresh();
         if (com.bestinpack.client.Discovery.active() && discoveryVersion != com.bestinpack.client.Discovery.version()) {
             applyFilter();
@@ -1173,22 +1261,53 @@ public class BestInPackScreen extends Screen {
         //#if MC < 1.20.2
         //$$ this.renderBackground(context); // Screen.render only draws the background itself since 1.20.2
         //#endif
+        // While the menu is open, nothing but the button it belongs to knows of the mouse.
+        boolean apart = menu != null && !overOptions(mouseX, mouseY);
         //#if MC >= 26.4
-        //$$ super.render(context);
+        //$$ if (apart) context.extractWithoutMouse(() -> super.render(context));
+        //$$ else super.render(context);
         //#else
-        super.render(context, mouseX, mouseY, delta);
+        super.render(context, apart ? -1 : mouseX, apart ? -1 : mouseY, delta);
         //#endif
 
         context.drawCenteredString(this.font, this.title, this.width / 2, 8, 0xFFFFFFFF);
+        for (Map.Entry<Button, ItemStack> e : chipIcons.entrySet()) {
+            context.renderItem(e.getValue(), e.getKey().getX() + 2, e.getKey().getY() + 2);
+        }
+        Button shown = chipByFacet.get(facet == null ? "" : facet);
+        if (shown != null) context.fill(shown.getX() + 3, shown.getY() + BUTTON_H - 3, shown.getX() + shown.getWidth() - 3, shown.getY() + BUTTON_H - 2, 0xFFFFE080);
 
         if (table == null) {
             Component why = Minecraft.getInstance().level == null ? Component.translatable("bestinpack.status.noworld")
                     : !ItemIndex.ready() ? Component.translatable("bestinpack.status.ranking", Math.max(0, ItemIndex.progress()))
                     : Component.translatable("bestinpack.status.nofuel");
             context.drawCenteredString(this.font, why, this.width / 2, this.height / 2, 0xFFAAAAAA);
-            return;
+        } else {
+            renderTable(context, menu != null ? -1 : mouseX, menu != null ? -1 : mouseY);
         }
+        if (menu != null) renderMenu(context, mouseX, mouseY);
+    }
 
+    /** The open menu, with everything but its button dimmed. */
+    private void renderMenu(GuiGraphics context, int mouseX, int mouseY) {
+        List<Component> about = new ArrayList<>();
+        Gfx.above(context, () -> {
+            int left = optionsButton.getX(), top = optionsButton.getY(), right = left + optionsButton.getWidth(), bottom = top + BUTTON_H;
+            context.fill(0, 0, this.width, top, DIM);
+            context.fill(0, top, left, bottom, DIM);
+            context.fill(right, top, this.width, bottom, DIM);
+            context.fill(0, bottom, this.width, this.height, DIM);
+            Gfx.outline(context, left, top, right - left, BUTTON_H, 0xFFFFFFFF);
+            menu.draw(context, mouseX, mouseY, about);
+        });
+        if (!about.isEmpty()) Gfx.textTooltip(context, this.font, ordered(about), mouseX, mouseY);
+    }
+
+    private boolean overOptions(double mouseX, double mouseY) {
+        return inside(mouseX, mouseY, optionsButton.getX(), optionsButton.getY(), optionsButton.getWidth(), BUTTON_H);
+    }
+
+    private void renderTable(GuiGraphics context, int mouseX, int mouseY) {
         int panelLeft = panelLeft(), panelRight = panelRight();
         int listEnd = listEnd();
         int vx = viewportX();
@@ -1227,7 +1346,7 @@ public class BestInPackScreen extends Screen {
         boolean mouseInList = !draggingV && !draggingH
                 && mouseX >= panelLeft && mouseX < panelRight && mouseY >= listTop && mouseY < listEnd;
 
-        Set<Group> last = iconsBefore;
+        Set<Object> last = iconsBefore;
         iconsBefore = iconsNow;
         iconsNow = last;
         iconsNow.clear();
@@ -1265,7 +1384,7 @@ public class BestInPackScreen extends Screen {
         if (iconsWaiting == 0 && newIconTime == 0) prepareIcons(first, rowCount);
 
         if (visible.isEmpty()) {
-            Component empty = Component.translatable("bestinpack.status.empty");
+            Component empty = Component.translatable(haveOnly && search.trim().isEmpty() ? "bestinpack.status.empty.have" : "bestinpack.status.empty");
             text(context, empty, (panelLeft + panelRight) / 2 - this.font.width(empty) / 2, (listTop + listEnd) / 2 - 4, theme.muted());
         }
 
@@ -1298,11 +1417,14 @@ public class BestInPackScreen extends Screen {
             status = Component.translatable("bestinpack.status.creative", totalItems);
         } else if (com.bestinpack.client.Discovery.active()) {
             status = Component.translatable("bestinpack.status.count.discovered", totalItems, knownCount);
+        } else if (haveOnly) {   // the switch is in the menu: said here, so that nobody wonders where the rest is
+            status = totalItems == 1 ? Component.translatable("bestinpack.status.count.have.one") : Component.translatable("bestinpack.status.count.have", totalItems);
         } else if (totalItems == 1) {
             status = Component.translatable("bestinpack.status.count.one");
         } else {
             status = Component.translatable("bestinpack.status.count", totalItems);
         }
+        if (this.font.width(status) > this.width - panelLeft - 4) status = Component.literal(clip(status.getString(), this.width - panelLeft - 4)).withStyle(status.getStyle());
         context.drawString(this.font, status, panelLeft, listBottom + 5, 0xFFAAAAAA, true);
 
         // Row tooltips: item tooltip over the name, member list over a "+N", full text over a clipped cell.
@@ -1334,6 +1456,7 @@ public class BestInPackScreen extends Screen {
                         if (shortened) lines.add(Component.literal(ItemIndex.fmtGrouped(v, cell.decimals())));
                         if (withEnchantments) {
                             lines.add(Component.translatable("bestinpack.tooltip.with", head.with).withStyle(ChatFormatting.AQUA));
+                            if (!head.only.isEmpty()) lines.add(Component.translatable("bestinpack.tooltip.only", head.only).withStyle(ChatFormatting.YELLOW));
                             lines.add(Component.translatable("bestinpack.tooltip.without",
                                     Double.isNaN(head.before[tableCol]) ? "–" : ItemIndex.fmt(head.before[tableCol], cell.decimals())).withStyle(ChatFormatting.GRAY));
                         }
@@ -1535,9 +1658,14 @@ public class BestInPackScreen extends Screen {
         }
     }
 
+    /** What an icon is known by: pieces of one item can look different, everything else has one icon per item. */
+    private static Object iconOf(Row r) {
+        return !r.variant ? r.item : r.plain != null ? r.plain : r;
+    }
+
     /** The icon of a line – or nothing yet, when enough new icons were drawn in this frame. */
     private void renderIcon(GuiGraphics context, Group g, int x, int y) {
-        if (iconsBefore.contains(g)) {
+        if (iconsBefore.contains(iconOf(g.head))) {
             context.renderItem(g.head.stack, x, y);
         } else if (newIconTime < NEW_ICONS_PER_FRAME) {
             long start = System.nanoTime();
@@ -1547,7 +1675,7 @@ public class BestInPackScreen extends Screen {
             iconsWaiting++;
             return;
         }
-        iconsNow.add(g);
+        iconsNow.add(iconOf(g.head));
     }
 
     /**
@@ -1572,8 +1700,7 @@ public class BestInPackScreen extends Screen {
         long start = System.nanoTime(), took = 0;
         while (nextIcons.hasNext() && took < NEXT_ICONS_PER_FRAME) {
             Row r = nextIcons.next();
-            // pieces of one item can look different, everything else has one icon per item
-            if (prepared.add(r.variant ? r : r.item)) Gfx.loadIcon(r.stack);
+            if (prepared.add(iconOf(r))) Gfx.loadIcon(r.stack);
             took = System.nanoTime() - start;
         }
         nextIconsOwed = took - NEXT_ICONS_PER_FRAME;
@@ -1639,9 +1766,22 @@ public class BestInPackScreen extends Screen {
 
     // ------------------------------------------------------------------ input
 
+    /** A click while the menu is open: in it, or beside it, which closes it and does nothing else. False when it is not open. */
+    private boolean clickMenu(double mouseX, double mouseY, int button) {
+        if (menu == null) return false;
+        if (menu.contains(mouseX, mouseY)) {
+            menu.click(mouseX, mouseY, button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
+        } else {
+            if (overOptions(mouseX, mouseY)) Gfx.clickSound();
+            closeMenu();
+        }
+        return true;
+    }
+
     //#if MC >= 1.21.9
     //$$ @Override
     //$$ public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent event, boolean doubleClick) {
+    //$$     if (clickMenu(event.x(), event.y(), event.button())) return true;
     //$$     if (super.mouseClicked(event, doubleClick)) {
     //$$         if (!(getFocused() instanceof EditBox)) setFocused(null);
     //$$         return true;
@@ -1688,8 +1828,9 @@ public class BestInPackScreen extends Screen {
     //#else
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (clickMenu(mouseX, mouseY, button)) return true;
         if (super.mouseClicked(mouseX, mouseY, button)) {
-            // A clicked button keeps keyboard focus and stays drawn highlighted ("Details" looked switched on).
+            // A clicked button keeps keyboard focus and stays drawn highlighted, as if it was switched on.
             // Only the search box should keep focus after a mouse click.
             if (!(getFocused() instanceof EditBox)) setFocused(null);
             //#if MC < 1.19.4
@@ -1783,6 +1924,10 @@ public class BestInPackScreen extends Screen {
     }
 
     private boolean handleDrag(double mouseX, double mouseY) {
+        if (menu != null) {
+            menu.drag(mouseY);
+            return true;
+        }
         if (draggingV) {
             scrollToThumbY(mouseY - dragGrab);
             return true;
@@ -1795,6 +1940,7 @@ public class BestInPackScreen extends Screen {
     }
 
     private boolean handleRelease() {
+        if (menu != null) menu.release();
         if (draggingV || draggingH) {
             draggingV = false;
             draggingH = false;
@@ -1824,6 +1970,10 @@ public class BestInPackScreen extends Screen {
     //#endif
 
     private boolean scrollBy(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        if (menu != null) {
+            menu.scroll(mouseX, mouseY, verticalAmount);
+            return true;
+        }
         if (table != null && mouseX >= tableX - 8 && mouseX < tableX + tableW + 8 + SCROLLBAR_W && mouseY >= headerY && mouseY < listBottom) {
             Minecraft client = Minecraft.getInstance();
             boolean shift = com.bestinpack.client.Keys.shiftDown();
@@ -1841,6 +1991,14 @@ public class BestInPackScreen extends Screen {
     }
 
     private boolean handleKey(int keyCode, int scanCode) {
+        if (menu != null) {
+            // Esc goes back the way that was come: from a page to the menu, to the table, out of the screen.
+            if (keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE) {
+                if (!menu.back()) closeMenu();
+                return true;
+            }
+            if (menu.key(keyCode)) return true;
+        }
         // Scrolling keys first – otherwise Screen turns the arrows into focus changes on the buttons.
         if (!searchField.isFocused() && table != null && handleScrollKey(keyCode)) return true;
         // JEI/REI habit: R over a row shows its recipe, U its uses (the viewer's own keys, R/U without one).
@@ -1873,7 +2031,7 @@ public class BestInPackScreen extends Screen {
         double scale = this.minecraft.getWindow().getGuiScale();
         double mx = this.minecraft.mouseHandler.xpos() / scale, my = this.minecraft.mouseHandler.ypos() / scale;
         //#endif
-        if (mx < panelLeft() || mx >= panelRight() || my < listTop || my >= listEnd()) return null;
+        if (mx < panelLeft() || mx >= panelRight() || my < listTop || my >= listEnd() || menu != null) return null;
         int idx = (int) ((my - listTop + scroll) / rowH);
         return idx >= 0 && idx < visible.size() ? visible.get(idx) : null;
     }
@@ -1906,7 +2064,6 @@ public class BestInPackScreen extends Screen {
 
     public void setDetailsForTest(boolean on) {
         details = on;
-        detailsButton.setMessage(detailsLabel());
         layoutColumns();
         applyFilter();
     }
@@ -1981,15 +2138,14 @@ public class BestInPackScreen extends Screen {
         return -1;
     }
 
-    /** Self-test: the "Have" filter, as its button sets it. */
     /** Self-test: true when the screen is about to jump to a row (it was opened over an item). */
     public boolean jumpsForTest() {
         return jumpItem != null;
     }
 
+    /** Self-test: "Only items I have", as its switch sets it. */
     public void setHaveForTest(boolean on) {
         haveOnly = on;
-        haveButton.setMessage(haveLabel());
         applyFilter();
     }
 
@@ -2015,11 +2171,72 @@ public class BestInPackScreen extends Screen {
         return p == null ? null : new double[]{p[0], headerY + HEADER_H / 2.0};
     }
 
-    /** Clicks the Details button like a mouse would; returns whether some widget still has focus afterwards. */
-    public boolean clickDetailsForTest() {
-        double[] c = widgetCenterForTest("details");
-        clickForTest(c[0], c[1], com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
-        return getFocused() != null;
+    private void leftClickForTest(double[] at) {
+        clickForTest(at[0], at[1], com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
+    }
+
+    /**
+     * Self-test: clicks "Options", a line of the menu ("have", "details", "enchanted") and "Options" again, each like the
+     * mouse would do it; false when the menu has no such line in this tab.
+     */
+    public boolean clickOptionForTest(String line) {
+        if (menu == null) leftClickForTest(widgetCenterForTest("options"));
+        boolean there = clickMenuForTest(line);
+        if (menu != null) leftClickForTest(widgetCenterForTest("options"));
+        return there && menu == null;
+    }
+
+    /** Self-test: a click in the open menu; false when what is to be clicked is not there. */
+    public boolean clickMenuForTest(String what) {
+        double[] c = menuCenterForTest(what);
+        if (c != null) leftClickForTest(c);
+        return c != null;
+    }
+
+    /** Self-test: the middle of a line of the menu, or of the "back" or "reset" part of one of its pages; null when it is not there. */
+    public double[] menuCenterForTest(String what) {
+        return menu == null ? null : menu.centerForTest(what);
+    }
+
+    /** Self-test: "" while the menu is closed, otherwise the page that is shown ("MENU", "ENCHANTMENTS", "CONTROLS"). */
+    public String menuForTest() {
+        return menu == null ? "" : menu.page().name();
+    }
+
+    /** Self-test: {x, y, width, height, lines of the list} of the open window. */
+    public int[] menuBoundsForTest() {
+        return menu == null ? null : menu.boundsForTest();
+    }
+
+    /** Self-test: what the menu says about the enchantments that count; null when it has no such line. */
+    public String chosenForTest() {
+        return menu == null ? null : menu.chosenForTest();
+    }
+
+    public int menuSelectedForTest() {
+        return menu == null ? -1 : menu.selectedForTest();
+    }
+
+    public List<String> controlsForTest() {
+        return menu == null ? List.of() : menu.controlsForTest();
+    }
+
+    /** Self-test: clicks the way to the list of enchantments, turning the switch on when it is off; true when the list is shown then. */
+    public boolean openEnchantmentsForTest() {
+        if (menu == null) leftClickForTest(widgetCenterForTest("options"));
+        if (!enchanted) clickMenuForTest("enchanted");
+        clickMenuForTest("chosen");
+        return enchantmentsOpenForTest();
+    }
+
+    /** Self-test: the button of a type (null = "All"), or null when the tab has none. */
+    public double[] chipCenterForTest(String f) {
+        Button b = chipByFacet.get(f == null ? "" : f);
+        return b == null ? null : new double[]{b.getX() + b.getWidth() / 2.0, b.getY() + b.getHeight() / 2.0};
+    }
+
+    public String facetForTest() {
+        return facet;
     }
 
     /** Presses a key with the mouse over the given visible row. */
@@ -2041,16 +2258,90 @@ public class BestInPackScreen extends Screen {
         return details;
     }
 
-    /** Self-test: the switch for enchantments, clicked like the mouse would do it; false when the tab has none. */
-    public boolean clickEnchantedForTest() {
-        if (enchantButton == null) return false;
-        double[] c = widgetCenterForTest("enchanted");
-        clickForTest(c[0], c[1], com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
-        return true;
+    public boolean haveForTest() {
+        return haveOnly;
     }
 
     public boolean enchantedForTest() {
         return enchantedShown();
+    }
+
+    public boolean enchantmentsOpenForTest() {
+        return menu != null && menu.page() == OptionsMenu.Page.ENCHANTMENTS;
+    }
+
+    /** Self-test: a part of the open list ("box", "minus", "plus", "name" of an enchantment), or null when it is not there. */
+    public double[] enchantmentCenterForTest(String id, String part) {
+        return enchantmentsOpenForTest() ? menu.listForTest().centerForTest(id, part) : null;
+    }
+
+    public boolean clickEnchantmentForTest(String id, String part) {
+        double[] c = enchantmentCenterForTest(id, part);
+        if (c != null) leftClickForTest(c);
+        return c != null;
+    }
+
+    public List<ItemIndex.EnchantmentEntry> enchantmentsForTest() {
+        return menu == null ? List.of() : menu.listForTest().entriesForTest();
+    }
+
+    public double enchantmentsScrollForTest() {
+        return menu == null ? -1 : menu.listForTest().firstForTest();
+    }
+
+    /** Self-test: the top of the scrollbar of the list, or null when everything fits. */
+    public double[] enchantmentsBarForTest() {
+        return menu == null ? null : menu.listForTest().barForTest();
+    }
+
+    /** Self-test: the wheel over a point of the screen. */
+    public void wheelForTest(double x, double y, double amount) {
+        scrollBy(x, y, 0, amount);
+    }
+
+    /** Self-test: what is wrong with the place of the tabs, the types, the search box, the button and the table; "" when nothing is. */
+    public String layoutForTest() {
+        StringBuilder wrong = new StringBuilder();
+        int right = toolsX + toolsW, at = toolsX;
+        if (toolsX < 0 || right > this.width) wrong.append("wider than the window; ");
+        for (Category c : Category.values()) {
+            Button b = tabButtons.get(c);
+            if (b.getX() != at) wrong.append("the tab ").append(c.id).append(" starts at ").append(b.getX()).append(", not at ").append(at).append("; ");
+            at = b.getX() + b.getWidth() + 4;
+        }
+        if (at - 4 != right) wrong.append("the tabs end at ").append(at - 4).append(", not at ").append(right).append("; ");
+        at = toolsX;
+        for (Button b : chipButtons) {
+            if (b.getX() != at) wrong.append("a type starts at ").append(b.getX()).append(", not at ").append(at).append("; ");
+            at = b.getX() + b.getWidth() + 2;
+        }
+        int box = searchField.getX();
+        if (box < at || box > at + 6) wrong.append("the search box starts at ").append(box).append(" after ").append(at).append("; ");
+        if (box + searchField.getWidth() + 4 != optionsButton.getX()) wrong.append("the search box ends at ").append(box + searchField.getWidth()).append("; ");
+        if (searchField.getWidth() < 90) wrong.append("the search box is only ").append(searchField.getWidth()).append(" wide; ");
+        if (optionsButton.getX() + optionsButton.getWidth() != right) wrong.append("the button ends at ").append(optionsButton.getX() + optionsButton.getWidth()).append(", not at ").append(right).append("; ");
+        if (table != null) {
+            int from = panelLeft(), to = panelRight() + SCROLLBAR_W;
+            // more columns than fit under the row above make the table wider, on both sides
+            boolean wider = details || this.width < TOOLS_MAX_W + 2 * margin();
+            if (from > toolsX || from < 0 || to < right || to > this.width || !wider && (from != toolsX || to != right)) wrong.append("the table goes from ").append(from).append(" to ").append(to).append(", the row above from ").append(toolsX).append(" to ").append(right).append("; ");
+        }
+        return wrong.toString();
+    }
+
+    /** Self-test: true when the columns that are shown have room without scrolling sideways. */
+    public boolean columnsFitForTest() {
+        return !needsHScroll();
+    }
+
+    public int columnWidthForTest(String key) {
+        for (int i = 0; i < frozenCols.size(); i++) if (frozenCols.get(i).key().equals(key)) return frozenW[i];
+        for (int i = 0; i < scrollCols.size(); i++) if (scrollCols.get(i).key().equals(key)) return scrollW[i];
+        return -1;
+    }
+
+    public int fullRowsForTest() {
+        return visibleRows();
     }
 
     /** Self-test: the icons of the lines on screen that were not drawn in the last frame. */
@@ -2061,6 +2352,15 @@ public class BestInPackScreen extends Screen {
     /** Self-test: true once a list is shown (and not that the rankings are still being made). */
     public boolean listForTest() {
         return table != null;
+    }
+
+    /** Self-test: the style the screen is drawn in, and what its status line says for the moment ("" = the usual count). */
+    public Config.Style styleForTest() {
+        return theme.style();
+    }
+
+    public String statusForTest() {
+        return statusOverride != null && System.currentTimeMillis() < statusOverrideUntil ? statusOverride.getString() : "";
     }
 
     public String sortedByForTest() {
@@ -2075,14 +2375,16 @@ public class BestInPackScreen extends Screen {
         return null;
     }
 
+    /** Self-test: the middle of "options" or of the "gear". */
     public double[] widgetCenterForTest(String which) {
-        Button b = switch (which) {
-            case "have" -> haveButton;
-            case "details" -> detailsButton;
-            case "enchanted" -> enchantButton;
-            default -> helpButton;
-        };
-        return new double[]{b.getX() + b.getWidth() / 2.0, b.getY() + b.getHeight() / 2.0};
+        if (which.equals("gear")) return new double[]{this.width - margin() - 10, this.height - 16};
+        return new double[]{optionsButton.getX() + optionsButton.getWidth() / 2.0, optionsButton.getY() + BUTTON_H / 2.0};
+    }
+
+    @Override
+    public void removed() {
+        super.removed();
+        Config.get().saveEnchantments(true);
     }
 
     @Override

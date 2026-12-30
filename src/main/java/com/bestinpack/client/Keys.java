@@ -2,6 +2,9 @@ package com.bestinpack.client;
 
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+
+import java.util.Locale;
 
 /** Key handling that changed between game versions. */
 public final class Keys {
@@ -73,6 +76,13 @@ public final class Keys {
         //#else
         return mc.mouseHandler.ypos();
         //#endif
+    }
+
+    /** The name of a key for a text: a letter in upper case, as the game itself writes it only from 1.20 on. */
+    public static Component name(KeyMapping key) {
+        Component name = key.getTranslatedKeyMessage();
+        String s = name.getString();
+        return s.length() == 1 ? Component.literal(s.toUpperCase(Locale.ROOT)) : name;
     }
 
     /** The GLFW code of a key by its vanilla name ("key.keyboard.b") – codes are not the same in every version. */

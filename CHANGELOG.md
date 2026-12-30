@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.11.0 – a tidier screen, choose the enchantments, edit the config live
+- Fewer buttons: the types (helmets, boots, pickaxes…) are pictures beside the search box, and **Have**, **Details**,
+  **Enchanted** and the help moved into one small menu, **Options**. Tabs, search box and table are in line now, and
+  one more row fits.
+- New in that menu: the line under **Best enchantments** opens a list of the enchantments that change a number in the
+  tab. Tick the ones you want and set the level of each, also above the highest level of your pack (Shift-click:
+  10 levels at once).
+- Weapons can also have Smite, Bane of Arthropods and others that do not always work. The numbers are then for when
+  they work, such as a hit on undead. (Armor only has those that always work: Fire Protection adds the same to every
+  piece and does not tell which one is better.)
+- The highest levels are the ones your modpack allows: with a mod that raises them (Apotheosis), Sharpness
+  now counts with level IX, not V.
+- **Blocks %** follows mods that change how much armor and Protection take off a hit (Apothic Attributes).
+- What you set is kept in `bestinpack.json` (`"enchantments"`), so modpack authors can ship it with their pack.
+- Edits of `bestinpack.json` and `overrides.json` count as soon as you save the file, also while the screen is open and
+  in big packs. The screen says what is wrong with a file; one that cannot be read (a missing comma) is left alone and
+  changes nothing until it is right.
+- Fixed: a settings file that cannot be read is never written over. Before, a `}` too early made the game leave out
+  everything behind it without a word, and a `bestinpack.json` that could not be read at the start of the game was
+  replaced by the defaults.
+- Fixed: the Config button in the mod list (Forge and NeoForge) no longer writes over a `bestinpack.json` that was
+  edited while the game was running.
+- Fixed: where enchantments from mods do not go together, the best combination of them is found.
+
 ## 0.10.0 – smooth in big packs, and enchantments
 - No more long freeze a moment after joining a world or when Best in Pack opens, and much smoother tabs and scrolling
   in packs with hundreds of mods:

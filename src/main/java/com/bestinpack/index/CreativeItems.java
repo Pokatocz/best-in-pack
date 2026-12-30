@@ -7,6 +7,8 @@ import net.minecraft.world.item.CreativeModeTabs;
 //#endif
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.level.Level;
 
 import java.util.ArrayList;
@@ -45,6 +47,7 @@ public final class CreativeItems {
     //#if MC < 1.19.3
     //$$ /** Up to 1.19.2 the tabs are the same in every world: read once. */
     //$$ private static Shown everywhere;
+    //$$ private static Map<Enchantment, Integer> booksEverywhere;
     //#endif
 
     private static <T> Set<T> identitySet() {
@@ -62,16 +65,21 @@ public final class CreativeItems {
         private final Map<Item, List<ItemStack>> found = new IdentityHashMap<>();
         private final Map<Item, ItemStack> defaults = new IdentityHashMap<>();
         private final Set<Item> plain = identitySet(), tooMany = identitySet();
+        /** The levels of every enchantment the game itself lists a book of. */
+        private final Map<Enchantment, java.util.BitSet> books = new IdentityHashMap<>();
+        /** The stacks that are looked at come from the tab where the game lists them. */
+        private boolean inBookTab;
         private final List<CreativeModeTab> tabs = new ArrayList<>();
         /** The stacks of the last tab that was filled, still to be looked at. */
         private final List<ItemStack> stacks = new ArrayList<>();
         private int nextTab, nextStack;
         private boolean failed;
 
-        public Reader(Level world) {
+        /** Reads every tab – or, when only the enchanted books are wanted, the one the game puts them in. */
+        public Reader(Level world, boolean everything) {
             this.world = world;
             //#if MC < 1.19.3
-            //$$ if (everywhere != null) return;
+            //$$ if (everything ? everywhere != null : booksEverywhere != null) return;
             //#endif
             try {
                 //#if MC >= 1.19.3
@@ -80,16 +88,31 @@ public final class CreativeItems {
                     BestInPack.LOGGER.warn("The contents of the creative tabs cannot be put back – ranking every item instead");
                     return;
                 }
-                for (CreativeModeTab tab : CreativeModeTabs.allTabs()) if (tab.getType() == CreativeModeTab.Type.CATEGORY) tabs.add(tab);
+                for (CreativeModeTab tab : CreativeModeTabs.allTabs()) {
+                    if (tab.getType() == CreativeModeTab.Type.CATEGORY && (everything || isBookTab(tab))) tabs.add(tab);
+                }
                 //#else
                 //$$ // The search tab lists what the items put into any tab; the other tabs add what mods place there themselves.
                 //$$ for (CreativeModeTab tab : CreativeModeTab.TABS) {
-                //$$     if (tab != null && tab != CreativeModeTab.TAB_HOTBAR && tab != CreativeModeTab.TAB_INVENTORY) tabs.add(tab);
+                //$$     if (tab != null && tab != CreativeModeTab.TAB_HOTBAR && tab != CreativeModeTab.TAB_INVENTORY && (everything || isBookTab(tab))) tabs.add(tab);
                 //$$ }
                 //#endif
             } catch (Throwable t) {
                 fail(t);
             }
+        }
+
+        /**
+         * True for the tab where the game itself lists the enchanted books, every level of every enchantment. What mods
+         * have in tabs of their own says nothing about the levels a player can reach (books of level 255 for operators).
+         */
+        private static boolean isBookTab(CreativeModeTab tab) {
+            //#if MC >= 1.19.3
+            return tab.getDisplayName().getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents name
+                    && name.getKey().equals("itemGroup.ingredients");
+            //#else
+            //$$ return tab == CreativeModeTab.TAB_SEARCH;
+            //#endif
         }
 
         private void fail(Throwable t) {
@@ -121,6 +144,7 @@ public final class CreativeItems {
             }
             if (nextTab >= tabs.size()) return false;
             CreativeModeTab tab = tabs.get(nextTab++);
+            inBookTab = isBookTab(tab);
             stacks.clear();
             nextStack = 0;
             try {
@@ -165,6 +189,7 @@ public final class CreativeItems {
             if (s == null || s.isEmpty()) return;
             Item item = s.getItem();
             items.add(item);
+            if (inBookTab && item == Items.ENCHANTED_BOOK) noteBook(s);
             if (tooMany.contains(item)) return;
             try {
                 ItemStack def = defaults.get(item);
@@ -189,6 +214,37 @@ public final class CreativeItems {
                 // An item that cannot be compared is simply ranked as before.
                 tooMany.add(item);
             }
+        }
+
+        private void noteBook(ItemStack book) {
+            try {
+                //#if MC >= 1.20.5
+                var on = book.get(net.minecraft.core.component.DataComponents.STORED_ENCHANTMENTS);
+                if (on != null) for (var e : on.entrySet()) books.computeIfAbsent(e.getKey().value(), k -> new java.util.BitSet()).set(e.getIntValue());
+                //#else
+                //$$ for (Map.Entry<Enchantment, Integer> e : net.minecraft.world.item.enchantment.EnchantmentHelper.getEnchantments(book).entrySet()) {
+                //$$     books.computeIfAbsent(e.getKey(), k -> new java.util.BitSet()).set(e.getValue());
+                //$$ }
+                //#endif
+            } catch (Throwable t) {
+                BestInPack.LOGGER.debug("An enchanted book cannot be read", t);
+            }
+        }
+
+        /**
+         * The highest level of each enchantment, by the books the game lists: it goes from the lowest to the highest level
+         * without a gap, so what stands apart (a mod's book of level 255 in the same tab) does not count.
+         */
+        public Map<Enchantment, Integer> books() {
+            //#if MC < 1.19.3
+            //$$ if (booksEverywhere != null) return booksEverywhere;
+            //#endif
+            Map<Enchantment, Integer> highest = new IdentityHashMap<>();
+            books.forEach((enchantment, levels) -> highest.put(enchantment, levels.nextClearBit(levels.nextSetBit(0)) - 1));
+            //#if MC < 1.19.3
+            //$$ if (!highest.isEmpty()) booksEverywhere = highest;
+            //#endif
+            return highest;
         }
 
         /** What was found, once {@link #step} has nothing left to do; null when the tabs cannot be read (then nothing is filtered). */

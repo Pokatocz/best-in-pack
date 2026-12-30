@@ -19,6 +19,10 @@ public class EditBox extends net.minecraft.client.gui.components.EditBox {
         this.hint = hint;
     }
 
+    public int getX() {
+        return this.x;
+    }
+
     @Override
     public void renderButton(PoseStack pose, int mouseX, int mouseY, float delta) {
         super.renderButton(pose, mouseX, mouseY, delta);

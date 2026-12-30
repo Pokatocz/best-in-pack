@@ -57,14 +57,20 @@ public final class Row {
     private String[] cells;
 
     // ---- with enchantments (see Enchanted)
-    /** This piece with the best enchantments it can have, a row of the table with enchantments; null until it is made. */
+    /** The enchantments this piece can have; null until that was asked. */
+    Enchantments.Option[] fitting;
+    /** This piece with enchantments, a row of the table with enchantments that is in use; null until it is made. */
     Row enchanted;
+    /** For a row with enchantments: which ones count and at which level. */
+    Enchanted how;
     /** For a row with enchantments: the row it was made from. */
     public Row plain;
     /** For a row with enchantments: its numbers without them (the same positions as {@link #values}). */
     public double[] before;
     /** For a row with enchantments: the names of those that change a number ("Sharpness V"), "" when none does. */
     public String with = "";
+    /** For a row whose numbers only hold when an enchantment works that does not always (Smite): its name, otherwise "". */
+    public String only = "";
 
     public Row(ItemStack stack, String id, String modId, String modName, String name, int columns) {
         this.stack = stack;
@@ -78,6 +84,25 @@ public final class Row {
         this.values = new double[columns];
         Arrays.fill(this.values, Double.NaN);
         this.texts = new String[columns];
+    }
+
+    /** The same row as the game has it – without what overrides.json set, and without places – for other settings. */
+    Row(Row r) {
+        this.stack = r.stack;
+        this.item = r.item;
+        this.id = r.id;
+        this.modId = r.modId;
+        this.modName = r.modName;
+        this.name = r.name;
+        this.nameLower = r.nameLower;
+        this.rawId = r.rawId;
+        this.values = (r.game != null ? r.game : r.values).clone();
+        this.texts = r.texts;
+        this.custom = r.custom;
+        this.variant = r.variant;
+        this.facet = r.facet;
+        this.facets.addAll(r.facets);
+        this.fitting = r.fitting;
     }
 
     /** The row of the same item in the table with enchantments: {@code stack} is the enchanted piece, the numbers follow. */

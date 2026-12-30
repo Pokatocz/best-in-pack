@@ -41,6 +41,7 @@ public final class BestInPackClient {
     private static boolean awaitingWorld;
     /** The longest wait for the world to show, in ticks; after it the index is built anyway. */
     private static int worldWait;
+    private static int filesTicks;
 
     /**
      * Opens Best in Pack from another screen: on the hovered item's row when there is one, otherwise as usual.
@@ -75,7 +76,15 @@ public final class BestInPackClient {
                 }
             }
         }
+        // What was set in the list of enchantments is written when the screen is gone, whatever closed it. (Forge 67.0 closes a
+        // screen without telling it: Screen.removed is never called there.)
+        if (!(com.bestinpack.client.Screens.current() instanceof BestInPackScreen)) Config.get().saveEnchantments(false);
         if (client.level == null || client.player == null) return;
+        // The settings files are edited in a text editor while the game runs: what is saved there counts at once.
+        if (++filesTicks % 5 == 0 && Config.follow()) {
+            ItemIndex.look();
+            if (!(com.bestinpack.client.Screens.current() instanceof BestInPackScreen)) JoinMessages.trouble(client);
+        }
         // The rankings are made shortly after joining, so that they are there for the first Shift-tooltip or opening.
         if (buildCountdown > 0) {
             boolean wait = false;
@@ -99,7 +108,7 @@ public final class BestInPackClient {
 
     /** The index depends on the world (enabled features, mod hooks), so it is rebuilt after each join. */
     public static void onJoin() {
-        Config.reload(); // settings edited while playing (e.g. the chat messages) apply from the next join
+        Config.current(); // what was edited in the menu
         ItemIndex.markDirty();
         buildCountdown = BUILD_DELAY_TICKS;
         awaitingWorld = true;
@@ -108,6 +117,7 @@ public final class BestInPackClient {
     }
 
     public static void onLeave() {
+        Config.get().saveEnchantments(true);
         ItemIndex.clear();
         //#if MC >= 26.3
         //$$ com.bestinpack.index.Fuel.forget(); // the furnace context holds the world that is being left
@@ -132,33 +142,43 @@ public final class BestInPackClient {
 
     /** Small button above the survival inventory, so the screen is reachable without remembering the key. */
     public static void onScreenInit(Screen screen, Consumer<AbstractWidget> addWidget) {
-        if (!(screen instanceof InventoryScreen inv) || !Config.get().inventoryButton) return;
-        int left = (screen.width - 176) / 2;
-        int top = (screen.height - 166) / 2;
-        int dx = Config.get().inventoryButtonX, dy = Config.get().inventoryButtonY;
+        if (!(screen instanceof InventoryScreen inv)) return;
         Button button = Button.builder(Component.translatable("bestinpack.button.inventory"),
                         btn -> com.bestinpack.client.Screens.set(new BestInPackScreen(screen)))
-                .bounds(left + 176 - 28 + dx, top - 22 + dy, 28, 20).build();
+                .bounds((screen.width - 176) / 2 + 176 - 28, 0, 28, 20).build();
         button.setTooltip(Tooltip.create(Component.translatable("bestinpack.button.inventory.tooltip")));
+        place(screen, button);
         addWidget.accept(button);
         BUTTONS.put(inv, new java.lang.ref.WeakReference<>(button));
     }
 
     /**
-     * The inventory slides 77 px to the right while the recipe book is open. Vanilla keeps its own recipe-book
-     * toggle at (x + 104), so the button follows that one instead of guessing.
+     * Puts the button where the settings say, or hides it. The inventory slides 77 px to the right while the recipe book
+     * is open. Vanilla keeps its own recipe-book toggle at (x + 104), so the button follows that one instead of guessing.
      */
+    private static void place(Screen screen, Button button) {
+        Config cfg = Config.get();
+        //#if MC >= 26.4
+        //$$ button.setVisible(cfg.inventoryButton);
+        //#else
+        button.visible = cfg.inventoryButton;
+        //#endif
+        int left = (screen.width - 176) / 2, top = (screen.height - 166) / 2;
+        for (GuiEventListener w : screen.children()) {
+            if (w instanceof ImageButton img && w != button && img.getWidth() == 20 && img.getHeight() == 18) {
+                left = img.getX() - 104;
+                break;
+            }
+        }
+        button.setX(left + 176 - 28 + cfg.inventoryButtonX);
+        button.setY(top - 22 + cfg.inventoryButtonY);
+    }
+
+    /** Before every frame: the recipe book may have been opened, or the settings edited. */
     public static void onScreenRender(Screen screen) {
         if (!(screen instanceof InventoryScreen inv)) return;
         Button button = buttonOf(inv);
-        if (button == null) return;
-        int dx = Config.get().inventoryButtonX;
-        for (GuiEventListener w : screen.children()) {
-            if (w instanceof ImageButton img && w != button && img.getWidth() == 20 && img.getHeight() == 18) {
-                button.setX(img.getX() - 104 + 176 - 28 + dx);
-                return;
-            }
-        }
+        if (button != null) place(screen, button);
     }
 
     /** Adds "Best in Pack: #3 of 54 chestplates" to an item tooltip (while Shift is held, by default). */

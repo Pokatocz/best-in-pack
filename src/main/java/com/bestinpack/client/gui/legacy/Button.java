@@ -35,6 +35,10 @@ public class Button extends net.minecraft.client.gui.components.Button {
         this.x = x;
     }
 
+    public void setY(int y) {
+        this.y = y;
+    }
+
     @Override
     public void renderToolTip(PoseStack pose, int mouseX, int mouseY) {
         if (this.isHovered) Tooltip.show(tooltip, pose, mouseX, mouseY);

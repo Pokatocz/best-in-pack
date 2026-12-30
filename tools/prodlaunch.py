@@ -16,8 +16,9 @@ def fetch(url, path):
     if os.path.exists(path): return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req) as r, open(path + ".part", "wb") as f: f.write(r.read())
-    os.replace(path + ".part", path)
+    part = "%s.%d" % (path, os.getpid())   # several games may share one library folder
+    with urllib.request.urlopen(req) as r, open(part, "wb") as f: f.write(r.read())
+    os.replace(part, path)
 
 
 def allowed(rules):

@@ -96,7 +96,7 @@ final class SmokeTestPack {
         } catch (Throwable t) {
             BestInPack.LOGGER.error("PACK: FAIL exception", t);
             FAILURES.add("exception " + t);
-            phase = 9;
+            phase = 11;
             ticks = 0;
         }
     }
@@ -115,7 +115,7 @@ final class SmokeTestPack {
         step = 0;
     }
 
-    private static void step(Minecraft client) {
+    private static void step(Minecraft client) throws java.io.IOException {
         Screen screen = Screens.current();
         switch (phase) {
             case 0 -> {   // a world
@@ -167,6 +167,14 @@ final class SmokeTestPack {
                 next();
             }
             case 3 -> {   // every tab, twice
+                if (Boolean.getBoolean("bestinpack.enchanttest")) {
+                    if (ticks < 20) return;
+                    SmokeTestEnchantments.run(client);
+                    Screens.set(null);
+                    phase = 11;
+                    ticks = 0;
+                    return;
+                }
                 if (ticks < 45) return;
                 BestInPackScreen s = (BestInPackScreen) screen;
                 log("frames of " + label + ": " + times(frames));
@@ -231,6 +239,8 @@ final class SmokeTestPack {
                     next();
                 }
             }
+            case 9 -> list(client, screen);
+            case 10 -> edits(client);
             default -> {
                 if (ticks == 20) log(FAILURES.isEmpty() ? "PACK OK" : "PACK FAILED " + FAILURES);
                 if (ticks == 60) client.stop();
@@ -382,26 +392,295 @@ final class SmokeTestPack {
         }
     }
 
+    // ------------------------------------------------------------------ the list of enchantments
+
+    private static final Category[] GEAR = {Category.WEAPONS, Category.ARMOR};
+    private static int gear, version, changedAt;
+    private static volatile String serverSays;
+
+    /** The list of enchantments in both tabs: what is in it, how long new numbers take, and the numbers of the game itself. */
+    private static void list(Minecraft client, Screen screen) {
+        if (gear == GEAR.length) {
+            Screens.set(null);
+            gear = 0;
+            next();
+            return;
+        }
+        Category c = GEAR[gear];
+        if (ticks == 1) {
+            com.bestinpack.config.Config.get().enchantments.clear();
+            ItemIndex.ensureBuilt(client.level, client.player);
+            Timed s = new Timed();
+            Screens.set(s);
+            s.selectCategoryForTest(c);
+            check(s.layoutForTest().isEmpty() && s.columnsFitForTest(), c + ": everything is in line, and the columns fit: names " + s.columnWidthForTest("name") + " wide, mods " + s.columnWidthForTest("mod") + " " + s.layoutForTest());
+            check(s.openEnchantmentsForTest(), c + ": the list of enchantments opens");
+            log("   the menu says: " + s.chosenForTest());
+            for (ItemIndex.EnchantmentEntry e : s.enchantmentsForTest()) {
+                log("      " + (e.level() > 0 ? "[x] " : "[ ] ") + e.name() + " " + e.levelText(e.top()) + " (" + e.top() + ") [" + e.id() + "] " + e.modName() + (e.always() ? "" : ", sometimes") + (e.about().isEmpty() ? "" : " \"" + e.about() + "\""));
+            }
+            int[] b = s.menuBoundsForTest();
+            log("   " + s.enchantmentsForTest().size() + " enchantments, " + b[4] + " lines on screen, " + b[2] + " by " + b[3]);
+            check(b[0] >= 0 && b[1] >= 0 && b[0] + b[2] <= s.width && b[1] + b[3] <= s.height, "the list is inside the window");
+            int more = s.enchantmentsForTest().size() - b[4];
+            if (more > 0) {
+                // a small window: the wheel and the bar move the list, and a click hits the line that is there then
+                double x = b[0] + 20, y = b[1] + 40;
+                s.wheelForTest(x, y, -1);
+                boolean one = s.enchantmentsScrollForTest() == 1;
+                s.wheelForTest(x, y, -100);
+                boolean end = s.enchantmentsScrollForTest() == more;
+                ItemIndex.EnchantmentEntry last = s.enchantmentsForTest().get(s.enchantmentsForTest().size() - 1);
+                s.clickEnchantmentForTest(last.id(), "box");
+                boolean hit = false;
+                for (ItemIndex.EnchantmentEntry e : s.enchantmentsForTest()) if (e.id().equals(last.id())) hit = e.level() > 0 != last.level() > 0;
+                s.clickEnchantmentForTest(last.id(), "box");
+                end &= s.enchantmentsScrollForTest() == more;
+                double[] bar = s.enchantmentsBarForTest();
+                s.clickForTest(bar[0], bar[1], com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
+                boolean top = s.enchantmentsScrollForTest() == 0;
+                check(one && end && hit && top && s.enchantmentsOpenForTest(), "a longer list scrolls: one line " + one + ", to the end " + end + ", the last line can be ticked " + hit + ", the bar " + top);
+            }
+            serverSays = null;
+            askServer(client, c);
+            return;
+        }
+        BestInPackScreen s = (BestInPackScreen) screen;
+        if (ticks == 40) {
+            Screenshots.take(client, "pack_list_" + c.name().toLowerCase(Locale.ROOT));
+            check(serverSays != null && !serverSays.startsWith("error"), c + " and the game's own numbers: " + serverSays);
+            frames.clear();
+            pauses.clear();
+            version = ItemIndex.version();
+            changedAt = 0;
+            int some = 0;
+            for (ItemIndex.EnchantmentEntry e : List.copyOf(s.enchantmentsForTest())) {
+                if (e.always()) continue;
+                s.clickEnchantmentForTest(e.id(), "box");
+                some++;
+            }
+            log(c + ": " + some + " that only work sometimes");
+            check(c != Category.ARMOR || some == 0, c + ": armor has only those that always work");
+            if (some == 0) changedAt = ticks;   // nothing to wait for
+        }
+        if (ticks > 40 && changedAt == 0 && ItemIndex.version() != version) {
+            changedAt = ticks;
+            log(c + ": every enchantment ticked, the new numbers came after " + (ticks - 40) + " ticks; frames meanwhile: " + times(frames) + "; from tick to tick: " + times(pauses));
+        }
+        if (changedAt == 0 && ticks > 40 + 20 * 60) {
+            check(false, c + ": the new numbers never came");
+            changedAt = ticks;
+        }
+        if (changedAt != 0 && ticks == changedAt + 20) {
+            Screenshots.take(client, "pack_list_" + c.name().toLowerCase(Locale.ROOT) + "_all");
+            java.util.Map<String, Integer> used = new java.util.TreeMap<>(), only = new java.util.TreeMap<>();
+            for (Row r : ItemIndex.enchantedTable(c).rows) {
+                for (String w : r.with.split(", ")) if (!w.isEmpty()) used.merge(w, 1, Integer::sum);
+                if (!r.only.isEmpty()) only.merge(r.only, 1, Integer::sum);
+            }
+            log("   in use: " + used + "; the numbers are for: " + only);
+            s.clickMenuForTest("back");   // and how the menu names that many
+            log("   the menu says: " + s.chosenForTest());
+        }
+        if (changedAt != 0 && ticks == changedAt + 30) {
+            Screenshots.take(client, "pack_menu_" + c.name().toLowerCase(Locale.ROOT));
+            s.clickMenuForTest("chosen");
+            check(s.enchantmentsOpenForTest(), c + ": from the menu back to the list");
+            // one level less of the first one: how fast is a single click
+            ItemIndex.EnchantmentEntry e = s.enchantmentsForTest().get(0);
+            version = ItemIndex.version();
+            frames.clear();
+            s.clickEnchantmentForTest(e.id(), "minus");
+        }
+        if (changedAt != 0 && ticks > changedAt + 30 && (ItemIndex.version() != version || ticks > changedAt + 600)) {
+            log(c + ": one level less, the new numbers came after " + (ticks - changedAt - 30) + " ticks; frames meanwhile: " + times(frames));
+            s.clickMenuForTest("reset");
+            Screens.set(null);
+            check(com.bestinpack.config.Config.get().enchantments.isEmpty(), c + ": Reset leaves nothing set");
+            gear++;
+            ticks = 0;
+        }
+    }
+
+    /** What the game itself makes of a hit with the enchanted weapons, of the protection of the enchanted armor. */
+    private static void askServer(Minecraft client, Category c) {
+        //#if MC >= 1.21
+        var server = client.getSingleplayerServer();
+        Table t = ItemIndex.enchantedTable(c);
+        int col = t.indexOf(c == Category.WEAPONS ? "damage" : "blocks");
+        List<Row> rows = new ArrayList<>(t.order("").subList(0, Math.min(150, t.order("").size())));
+        server.execute(() -> {
+            try {
+                var player = server.getPlayerList().getPlayers().get(0);
+                net.minecraft.server.level.ServerLevel level = server.overworld();
+                int same = 0, other = 0;
+                StringBuilder sb = new StringBuilder();
+                for (Row r : rows) {
+                    if (!r.hasValue(col)) continue;
+                    double game;
+                    if (c == Category.WEAPONS) {
+                        game = net.minecraft.world.item.enchantment.EnchantmentHelper.modifyDamage(level, r.stack, player, player.damageSources().playerAttack(player), (float) r.before[col]);
+                    } else {
+                        var slot = net.minecraft.world.entity.EquipmentSlot.valueOf(r.text(t.indexOf("slot")).equals("Head") ? "HEAD" : r.text(t.indexOf("slot")).equals("Chest") ? "CHEST" : r.text(t.indexOf("slot")).equals("Legs") ? "LEGS" : "FEET");
+                        ItemStack worn = player.getItemBySlot(slot);
+                        player.setItemSlot(slot, r.stack.copy());
+                        float points = net.minecraft.world.item.enchantment.EnchantmentHelper.getDamageProtection(level, player, player.damageSources().mobAttack(player));
+                        player.setItemSlot(slot, worn);
+                        float left = net.minecraft.world.damagesource.CombatRules.getDamageAfterAbsorb(player, 10f, player.damageSources().generic(), (float) r.value(t.indexOf("armor")), (float) r.value(t.indexOf("toughness")));
+                        game = (1 - net.minecraft.world.damagesource.CombatRules.getDamageAfterMagicAbsorb(left, points) / 10) * 100;
+                    }
+                    if (Math.abs(game - r.value(col)) <= 1e-3 * Math.max(1, Math.abs(game))) same++;
+                    else if (other++ < 8) sb.append(" | ").append(r.id).append(": here ").append(r.value(col)).append(", the game ").append(game).append(" (").append(r.with).append(')');
+                }
+                serverSays = same + " the same, " + other + " other" + sb;
+            } catch (Throwable e) {
+                BestInPack.LOGGER.error("PACK: asking the server", e);
+                serverSays = "error " + e;
+            }
+        });
+        //#else
+        //$$ serverSays = "(the numbers are asked from the game itself in this version)";
+        //#endif
+    }
+
+    // ------------------------------------------------------------------ the settings files are edited
+
+    private static String configFile, overridesFile, edited, hiddenMod;
+    private static long editedAt;
+    private static int rowsBefore;
+
+    private static List<String> everything() {
+        List<String> out = new ArrayList<>();
+        for (Category c : Category.values()) for (Table t : new Table[]{ItemIndex.table(c), ItemIndex.enchantedTable(c)}) {
+            if (t == null) continue;
+            for (Row r : t.rows) out.add(c + " " + r.id + " " + r.name + " " + java.util.Arrays.toString(r.values) + " " + new java.util.TreeMap<>(r.ranks) + " " + r.with);
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    private static void edited(String what) {
+        log(what + " after " + ticks + " ticks, " + (System.nanoTime() - editedAt) / 1_000_000L + " ms after saving; " + ItemIndex.lastBuildMillis() + " ms of work in " + ItemIndex.lastSlices
+                + " parts" + (ItemIndex.lastTakenOver ? "" : ", every item read") + "; from tick to tick: " + times(pauses));
+        pauses.clear();
+    }
+
+    private static void save(java.nio.file.Path file, String text) throws java.io.IOException {
+        java.nio.file.Files.writeString(file, text);
+        editedAt = System.nanoTime();
+        version = ItemIndex.version();
+        pauses.clear();
+        step++;
+        ticks = 0;
+    }
+
+    /** How long it takes until a saved file counts in a pack of this size, with the screen open, and that nothing gets lost. */
+    private static void edits(Minecraft client) throws java.io.IOException {
+        java.nio.file.Path config = com.bestinpack.config.Config.path(), overrides = com.bestinpack.config.Overrides.path();
+        Table weapons = ItemIndex.table(Category.WEAPONS);
+        boolean done = ItemIndex.version() != version && ItemIndex.progress() < 0;
+        if (step > 0 && !done && ticks < 20 * 240) return;
+        switch (step) {
+            case 0 -> {
+                if (ticks < 20) return;
+                configFile = java.nio.file.Files.readString(config);
+                overridesFile = java.nio.file.Files.readString(overrides);
+                BestInPackScreen s = new BestInPackScreen(null);
+                Screens.set(s);
+                s.selectCategoryForTest(Category.WEAPONS);
+                ItemIndex.ensureBuilt(client.level, client.player);   // what the list of enchantments left to do
+                Row last = weapons.order("").get(weapons.order("").size() / 2);
+                edited = last.id;
+                save(overrides, "{ \"values\": { \"" + edited + "\": { \"damage\": 123456789 } } }");
+            }
+            case 1 -> {
+                edited("overrides.json: a weapon set to 123456789 damage");
+                check(weapons.rows.stream().anyMatch(r -> r.id.equals(edited) && r.value(weapons.indexOf("damage")) == 123456789), "the new number is in the ranking");
+                // the mod with the most weapons, but not the game itself
+                java.util.Map<String, Integer> mods = new java.util.HashMap<>();
+                for (Row r : weapons.rows) mods.merge(r.modId, 1, Integer::sum);
+                mods.remove("minecraft");
+                hiddenMod = mods.entrySet().stream().max(java.util.Map.Entry.comparingByValue()).get().getKey();
+                rowsBefore = weapons.rows.size();
+                com.google.gson.JsonObject json = com.google.gson.JsonParser.parseString(configFile).getAsJsonObject();
+                com.google.gson.JsonArray list = new com.google.gson.JsonArray();
+                list.add(hiddenMod);
+                json.add("hiddenMods", list);
+                save(config, json.toString());
+            }
+            case 2 -> {
+                edited("hiddenMods: " + hiddenMod + ", " + rowsBefore + " -> " + weapons.rows.size() + " weapons,");
+                check(weapons.rows.stream().noneMatch(r -> r.modId.equals(hiddenMod)), "the hidden mod is gone");
+                save(config, configFile);
+            }
+            case 3 -> {
+                edited(hiddenMod + " shown again, " + weapons.rows.size() + " weapons,");
+                List<String> quick = everything();
+                ItemIndex.rebuild(client.level, client.player);
+                List<String> fresh = everything();
+                int differ = Math.abs(quick.size() - fresh.size());
+                String example = "";
+                for (int i = 0; i < Math.min(quick.size(), fresh.size()); i++) if (!quick.get(i).equals(fresh.get(i))) {
+                    if (example.isEmpty()) example = ": " + quick.get(i) + " <> " + fresh.get(i);
+                    differ++;
+                }
+                check(differ == 0 && weapons.rows.size() == rowsBefore, "the rankings are what reading every item gives (" + quick.size() + " rows, " + differ + " differ" + example + "); that took " + ItemIndex.lastBuildMillis() + " ms");
+                save(overrides, overridesFile);
+            }
+            default -> {
+                edited("overrides.json as it was");
+                Screens.set(null);
+                next();
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ pictures
 
+    /** What is photographed: the tab and what is switched on in it. */
+    private static final String[] PICTURES = {"food", "armor", "weapons", "fuel", "armor_details", "weapons_have", "armor_enchanted", "weapons_enchanted", "weapons_enchanted_menu"};
+    private static int picture, since;
+
+    /** Noon, clear sky and empty hands, and a few weapons in the bag for "Only items I have". */
+    private static void backdrop(Minecraft client) {
+        var server = client.getSingleplayerServer();
+        List<String> commands = new ArrayList<>(List.of("time set 6000", "weather clear", "gamerule doDaylightCycle false", "gamerule doWeatherCycle false", "gamerule announceAdvancements false", "clear @a"));
+        List<Row> order = ItemIndex.table(Category.WEAPONS).order("");
+        int slot = 0;
+        for (int at : new int[]{8, 21, 60, 150, 400, 900}) {
+            if (at < order.size()) commands.add("item replace entity @a inventory." + slot++ + " with " + net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(order.get(at).item));
+        }
+        server.execute(() -> {
+            for (String c : commands) SmokeTest.serverCommand(server, c);
+        });
+        SmokeTest.xraw("mousemove", "2", "2");
+    }
+
     private static void pictures(Minecraft client, Screen screen) {
-        Category[] all = Category.values();
-        int n = (ticks - 1) / 60, at = (ticks - 1) % 60;
-        if (n >= all.length + 2) {
+        if (picture == PICTURES.length) {
             Screens.set(null);
+            picture = 0;
             next();
             return;
         }
         BestInPackScreen s = (BestInPackScreen) screen;
-        Category c = n < all.length ? all[n] : n == all.length ? Category.ARMOR : Category.WEAPONS;
-        if (at == 0) {
+        String name = PICTURES[picture];
+        Category c = Category.valueOf(name.split("_")[0].toUpperCase(Locale.ROOT));
+        if (since++ == 0) {
+            if (picture == 0) backdrop(client);
             s.selectCategoryForTest(c);
-            if (n == all.length) check(s.clickEnchantedForTest() && s.enchantedForTest(), "the switch for enchantments works");
+            if (name.contains("details") != s.detailsForTest()) check(s.clickOptionForTest("details"), "the switch for all columns works");
+            if (name.contains("have") != s.haveForTest()) check(s.clickOptionForTest("have"), "the switch for the items in the bag works");
+            if (name.contains("enchanted") != s.enchantedForTest()) check(s.clickOptionForTest("enchanted"), "the switch for enchantments works");
+            if (name.endsWith("_menu")) s.clickForTest(s.widgetCenterForTest("options")[0], s.widgetCenterForTest("options")[1], com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
+            return;
         }
-        if (at == 50) {
-            check(s.iconsWaitingForTest() == 0, c + (n < all.length ? "" : " with enchantments") + ": every icon is drawn, sorted by " + s.sortedByForTest() + ", " + s.visibleRowCountForTest() + " lines, first "
-                    + s.firstNamesForTest(3));
-            Screenshots.take(client, "pack_" + n + "_" + c.name().toLowerCase(Locale.ROOT) + (n < all.length ? "" : "_enchanted"));
-        }
+        // on a slow machine the icons take their time
+        if (since < 50 || s.iconsWaitingForTest() > 0 && since < 2400) return;
+        check(s.iconsWaitingForTest() == 0, name + ": every icon is drawn after " + since + " ticks, sorted by " + s.sortedByForTest() + ", " + s.visibleRowCountForTest() + " lines, first " + s.firstNamesForTest(3));
+        check(s.layoutForTest().isEmpty(), name + ": everything is in line, names " + s.columnWidthForTest("name") + " wide " + s.layoutForTest());
+        Screenshots.take(client, "pack_" + picture + "_" + name);
+        picture++;
+        since = 0;
     }
 }
